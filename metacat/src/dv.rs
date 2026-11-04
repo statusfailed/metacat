@@ -4,7 +4,7 @@
 //! `(id_B, ar; 0, 1_C)`. An absent annotation uses `B = ∅, C = M`, hence the
 //! default block matrix `(id_B, 0; 0, 1_C)`.
 //!
-//! We compute boundary-extended reachability on the wire saturation of
+//! We query boundary-extended reachability on the wire saturation of
 //! `Φ(path(p; s, t))`, then check each generator occurrence's forbidden pairs
 //! and its internal and boundary bareness requirements. Permission matrices
 //! themselves are never transitively closed.
@@ -108,7 +108,7 @@ pub fn dv_check(
         boundary_index[class] = Some(index);
     }
     // With no bare metavariables, the expanded permission matrix is all ones
-    // and there are no bareness obligations. Build the expensive closure only
+    // and there are no bareness obligations. Build the reachability graph only
     // if some occurrence actually needs it. Annotation validation still runs.
     let mut reachability = None;
 
@@ -208,31 +208,162 @@ fn permitted(ar: &FiniteRelation, from: usize, to: usize) -> bool {
     }
 }
 
-/// Compute R on saturated classes, recording every constructor target for bareness.
+/// Exact reflexive reachability, computed only for queried source classes.
+///
+/// DV checks usually query a small set of bare variables against much larger
+/// formula DAGs. A dense closure would allocate V*V bytes and visit every
+/// vertex pair before answering those queries. Keep the same graph, including
+/// boundary edges, and cache a packed DFS result for each source actually used.
+/// Searching with visited bits handles cycles as well as DAGs.
+struct QueryReachability {
+    successors: Vec<Vec<usize>>,
+    has_predecessor: Vec<bool>,
+    reached: BTreeMap<usize, Vec<u64>>,
+}
+
+impl QueryReachability {
+    fn new(mut successors: Vec<Vec<usize>>) -> Self {
+        let mut has_predecessor = vec![false; successors.len()];
+        for row in &mut successors {
+            row.sort_unstable();
+            row.dedup();
+            for &target in row.iter() {
+                has_predecessor[target] = true;
+            }
+        }
+        Self {
+            successors,
+            has_predecessor,
+            reached: BTreeMap::new(),
+        }
+    }
+
+    fn contains(&mut self, source: usize, target: usize) -> bool {
+        if source == target {
+            return true;
+        }
+        // These tests also avoid caching a row for formula -> bare-variable
+        // queries when that variable has no incoming edge. Boundary edges
+        // participate in has_predecessor just like constructor edges.
+        if !self.has_predecessor[target] || self.successors[source].is_empty() {
+            return false;
+        }
+        let row = self.reached.entry(source).or_insert_with(|| {
+            let mut reached = vec![0_u64; self.successors.len().div_ceil(64)];
+            reached[source / 64] |= 1_u64 << (source % 64);
+            let mut pending = vec![source];
+            while let Some(node) = pending.pop() {
+                for &next in &self.successors[node] {
+                    let bit = 1_u64 << (next % 64);
+                    if reached[next / 64] & bit == 0 {
+                        reached[next / 64] |= bit;
+                        pending.push(next);
+                    }
+                }
+            }
+            reached
+        });
+        row[target / 64] & (1_u64 << (target % 64)) != 0
+    }
+}
+
+/// Build R on saturated classes, recording every constructor target for bareness.
 /// Only `id_M ∪ ar_M`, not the expanded permission matrix, extends the boundary.
 fn boundary_extended_reachability(
     result: &CheckResult,
     boundary: &[usize],
     ar: &FiniteRelation,
-) -> (FiniteRelation, Vec<bool>) {
-    let mut reach = FiniteRelation::empty(result.saturation.target, result.saturation.target);
+) -> (QueryReachability, Vec<bool>) {
+    let mut successors = vec![Vec::new(); result.saturation.target];
     let mut headed = vec![false; result.saturation.target];
     for edge in &result.phi.hypergraph.adjacency {
         for target in &edge.targets {
             let target_class = result.saturation.table.0[target.0];
             headed[target_class] = true;
             for source in &edge.sources {
-                reach.insert(result.saturation.table.0[source.0], target_class);
+                successors[result.saturation.table.0[source.0]].push(target_class);
             }
         }
     }
     for from in 0..ar.source() {
         for to in 0..ar.target() {
             if ar.contains(from, to) {
-                reach.insert(boundary[from], boundary[ar.source() + to]);
+                successors[boundary[from]].push(boundary[ar.source() + to]);
             }
         }
     }
-    reach.reflexive_transitive_closure();
-    (reach, headed)
+    (QueryReachability::new(successors), headed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn compare(adjacency: Vec<Vec<usize>>) {
+        let n = adjacency.len();
+        let mut reference = FiniteRelation::empty(n, n);
+        for (source, targets) in adjacency.iter().enumerate() {
+            for &target in targets {
+                reference.insert(source, target);
+            }
+        }
+        reference.reflexive_transitive_closure();
+        let mut actual = QueryReachability::new(adjacency);
+        // Reverse iteration is deliberately unrelated to a topological order.
+        // Repeating all queries also exercises the memoized result.
+        for _ in 0..2 {
+            for source in (0..n).rev() {
+                for target in (0..n).rev() {
+                    assert_eq!(
+                        actual.contains(source, target),
+                        reference.contains(source, target),
+                        "reachability {source} -> {target}, graph size {n}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn queried_reachability_matches_dense_closure_on_all_graphs_through_four_nodes() {
+        for n in 0..=4 {
+            for mask in 0_u64..(1_u64 << (n * n)) {
+                let mut adjacency = vec![Vec::new(); n];
+                for (source, targets) in adjacency.iter_mut().enumerate() {
+                    for target in 0..n {
+                        if mask & (1 << (source * n + target)) != 0 {
+                            targets.push(target);
+                        }
+                    }
+                }
+                compare(adjacency);
+            }
+        }
+    }
+
+    #[test]
+    fn queried_reachability_handles_packed_boundaries_duplicates_and_cycles() {
+        for n in [63, 64, 65, 127, 128, 129] {
+            let mut adjacency = vec![Vec::new(); n];
+            for (source, targets) in adjacency.iter_mut().enumerate() {
+                if source > 0 {
+                    targets.extend([source - 1, source - 1]);
+                }
+            }
+            compare(adjacency.clone());
+            adjacency[0].push(n - 1);
+            compare(adjacency);
+        }
+    }
+
+    #[test]
+    fn bare_targets_and_isolated_sources_do_not_allocate_closure_rows() {
+        let mut graph = QueryReachability::new(vec![vec![1], vec![2], vec![], vec![]]);
+        assert!(!graph.contains(1, 0));
+        assert!(!graph.contains(3, 2));
+        assert!(graph.contains(0, 0));
+        assert!(graph.reached.is_empty());
+        assert!(graph.contains(0, 2));
+        assert_eq!(graph.reached.len(), 1);
+    }
 }

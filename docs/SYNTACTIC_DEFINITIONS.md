@@ -1,9 +1,12 @@
 # Syntactic Definitions
 
-This document describes the motivation, design, and pitfalls of introducing
-first-class support for "user definitions" in proofs.
+This document describes the motivation, pitfalls, and design of first-class
+support for "user definitions" in proofs.
+It borrows heavily from the first-class definitions in metamath zero, but has
+one major design flaw intended to be corrected in a future version (See
+"flaws".)
 
-## Motivation
+# Motivation
 
 It is often convenient to introduce a new symbol as shorthand for a more complex equation.
 For instance, we can define `and` as below.
@@ -23,7 +26,8 @@ the definition of continuity at a point (below).
 There are multiple benefits to writing `continuous-at` instead of its full definition:
 
 1. The proof statement is more readable
-2. The proof statement is *shorter* (inlining *all* definitions can potentially lead to *much* larger code)
+2. The proof statement is *shorter* (inlining *all* definitions can potentially
+   lead to *much* larger code)
 3. One can hide existential variables behind the definition
 
 With regards to (3), notice that we can write a definition like "nonempty" below.
@@ -49,81 +53,102 @@ Mechanically, this is fine; the problem is *trust*.
 - If we wish to allow a *user* to introduce such a definition, then the user
   must be allowed to declare axioms.
 - If the user can declare axioms, user axioms can make our logic inconsistent/unsound
-- Thus we have to check user code
+- Thus we have to manually ensure that user proofs are safe to include
 
-This state of affairs is unacceptable!
+This state of affairs is unacceptable if we want to allow users to supply
+proofs which we can automatically trust.
 We therefore wish to permit users to make this kind of definition,
 but limited only to "trustable" forms.
 
-This problem is addressed in Metamath Zero by first-class support for definitions.
-We emulate this approach, as detailed in the next section.
+Metamath Zero addresses this problem with *first class support* for definitions.
 
 ## Definitions
 
-For the purposes of first order logic, the general form of a definition is below,
-module metavariable ordering.
+In Metamath, the general form of a definition is below (modulo metavariable
+ordering):
 
     |- def-name(x₀, x₁, ... xₙ) ↔ def-body(x₀, x₁, ... xₙ, xₙ₊₁, ..., xₙ₊ₘ)
 
-In general though, notice that:
+Notice that a definition requires two things:
 
-- The definition requires two things:
-    1. A symbol `def-name` in the syntax category
-    2. The *axiom* witnessing `def-name ↔ def-body` in the proof category
-- The `def-name` syntax has a *subset* of metavariables appearing in the body
+1. A symbol `def-name` in the syntax category
+2. The *axiom* witnessing `def-name ↔ def-body` in the proof category
 
-This last point leads us to a problem with our first attempt...
+In metacat, an 'obvious' thing to try is to introduce an isomorphism in the
+proof category between the `def-name` and `def-body` terms.
+It will be instructive to see why this does not work;
+the short answer is *congruence*, but we sketch this out in detail for the
+interested reader.
 
-## Syntactic definitions as `def` arrows in the syntax category
+# Definitions Are Not Isomorphisms
 
-We already have a means for making definitions in a syntax category.
-For instance, we could write a definition called `and` as below:
+Suppose we have our `and` definition `and(φ, ψ) := ¬(φ → ¬ψ)`.
+One approach is to interpret this as adding a symbol `and : 2 -> 1`:
 
-    # and(φ, ψ) := ¬(φ → ¬ψ)
     (def and : 2 -> 1 = ({_ ¬} → ¬))
 
-Currently, metacat permits us to use this as any other syntactic form.
-But without elaboration, we are missing the *axiom* that witnesses 
-the equivalent of `and(φ, ψ)` with its body `¬(φ → ¬ψ)`.
+of inference rules to the proof category:
 
-A straightforward approach is to automatically elaborate the proof theory with
-an arrow:
+    # written in 'infix shorthand'
+    (arr def.and.fwd : and(φ, ψ) -> ¬(φ → ¬ψ))
+    (arr def.and.rev : ¬(φ → ¬ψ) -> and(φ, ψ))
 
-    # add the biconditional and(φ, ψ) ↔ ¬(φ → ¬ψ))
-    # note: written in shorthand!
-    (arr def.and : () -> |- and(φ, ψ) ↔ ¬(φ → ¬ψ))
+The problem here is that we cannot apply the definition in any useful context
+without adding more axioms.
+Even the simplest case, where it appears under a 'provability' marker, the
+definition cannot be used:
 
-However, this approach has two main deficiencies:
+    (def and.cong : |- and(φ, ψ) -> |- ¬(φ → ¬ψ) = ??? how to prove ???)
 
-1. A syntax-category `def` must have the same arity/coarity as its body, and thus cannot hide metavariables
-2. There is no way to introduce definitions with disjoint variable conditions
-
-The former prevents us from hiding a metavariable in the shorthand, as for
-example in `nonempty`:
-
-    nonempty(A) :=  ∃x. x ∈ A
-
-The latter prevents us from writing definitions such as the below,
-where we require `x # y`:
-
-    two-values-exist := ∃ x ∃ y . x ≠ y     # for x # y
+So it seems to use this axiom, we need an *infinite* number of congruence rules
+defining how we can 'unpack' the and axiom: one for each possible context!
 
 ## Solution
 
-TODO
+Our solution follows Metamath's.
+Each definition introduces a *biconditional*.
+Returning to our `and` example, this means an arrow
 
-# Recursive Definitions
+    (arr def.and : () -> |- and(φ, ψ) ↔ ¬(φ → ¬ψ))
 
-For reasons of well-foundedness, we must prevent recursive definitions.
-This amounts to ... (TODO)
+This is straightforward and works for first order logic.
+It unfortunately has some deficiencies.
+The first of these is that some theories may have a different internalised notion of definition.
+In other words: theories without biconditionals might need a different syntax
+to express the idea of a (congruent) definition.
 
-# Implementation Details
+For this reason, the syntactic definition elaboration consists of two parts:
 
-The implementation of syntactic definitions is somewhat tied to the logic being checked.
-For instance, in first order logic we may wish to add a *biconditional* as the axiom,
-but other formal systems may differ.
+- Trusted code defines a 'macro' which defines how definitions are expanded
+- Untrusted code 'calls' the macro to make a definition.
 
-For this reason, the syntactic definition elaboration is implemented as a
-"pluggable feature" in the checker,
-while the `metacat` library comes with a default implementation suitable for
-FOL.
+In our example, there are then two parts.
+
+    (declare syntax                      # a syntactic definition
+        (!name : !m -> !n)               # variable arity definition
+        (() -> |- !def-name ↔ !def-body) # written in shorthand, but
+    )
+
+A user then writes
+
+    (define syntax (and : 2 -> 1) and ({_ ¬} → ¬))
+
+Notice that the user declaration specifies *precisely* these parts:
+
+- The symbol name, `and`
+- The arity and coarity `2` and `1`
+- The *hexpr* for the symbol name *in metavariable context of the body*
+    - (Note: this must *always* be of the form `([...] !name)`
+- The body of the definiton, as a hexpr from the metavariable context.
+
+Lastly, note that in order for a definition to be well-founded, we must
+completely disallow recursion. This amounts to a *cycle check* in definitions.
+
+This is our design; nevertheless, some flaws remain- we cover these below.
+
+# Flaws
+
+- Some theories aren't even expressive enough to 'internalise' a notion of
+  definition in this manner.
+- In this case, we cannot have definitions at all!
+- We need a better way...
