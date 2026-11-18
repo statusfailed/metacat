@@ -73,3 +73,27 @@ fn self_typed_generator_checks() -> Result<(), Box<dyn std::error::Error>> {
 
     Ok(())
 }
+
+// Appendix B: a generator is valid at its own declared type even when that
+// type retains only the first output of a multi-output syntax operation.
+#[test]
+fn projected_output_generator_checks_its_own_type() -> Result<(), Box<dyn std::error::Error>> {
+    let theories = TheorySet::from_text(include_str!("../../counterexample.hex"))?;
+    let proof_id = TheoryId("proof".parse()?);
+    let proof_theory = theories.theories.get(&proof_id).unwrap();
+    let proof = proof_theory.get_arrow(&"counterexample".parse()?).unwrap();
+    let mut definition = proof.definition.clone().unwrap();
+
+    let result = check(
+        proof_theory,
+        proof.type_maps.0.clone(),
+        proof.type_maps.1.clone(),
+        &mut definition,
+    );
+    assert!(
+        result.is_ok(),
+        "a generator must check at its own declared type with a projected syntax output: {result:?}"
+    );
+
+    Ok(())
+}
