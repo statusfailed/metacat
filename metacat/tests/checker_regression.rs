@@ -76,9 +76,27 @@ fn self_typed_generator_checks() -> Result<(), Box<dyn std::error::Error>> {
 
 // Appendix B: a generator is valid at its own declared type even when that
 // type retains only the first output of a multi-output syntax operation.
+// See metacategories/paper/appendix-discussion.tex; the substitution is identity.
 #[test]
 fn projected_output_generator_checks_its_own_type() -> Result<(), Box<dyn std::error::Error>> {
-    let theories = TheorySet::from_text(include_str!("../../counterexample.hex"))?;
+    let theories = TheorySet::from_text(
+        r#"
+        (theory syntax nat {
+          (arr f : 1 -> 2)
+        })
+
+        (theory proof syntax {
+          (arr g
+            : [x.]
+            -> ([x] f [a b.a]))
+
+          (def counterexample
+            : [x.]
+            -> ([x] f [a b.a])
+            = g)
+        })
+        "#,
+    )?;
     let proof_id = TheoryId("proof".parse()?);
     let proof_theory = theories.theories.get(&proof_id).unwrap();
     let proof = proof_theory.get_arrow(&"counterexample".parse()?).unwrap();
