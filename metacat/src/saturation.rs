@@ -1,8 +1,8 @@
 //! Fixed-point computation of the wire-saturation relation.
 //!
 //! Equally labelled edges propagate node equivalence in both directions:
-//! equal source tuples identify target tuples, and equal target tuples identify
-//! source tuples.
+//! equal source tuples identify target tuples; one equal corresponding output
+//! identifies the entire source tuples. Output positions remain distinct.
 
 use crate::union_find::UnionFind;
 use hexpr::Operation;
@@ -35,10 +35,8 @@ pub(crate) fn wire_saturation<O>(
     let mut relation = UnionFind::new(graph.hypergraph.nodes.len());
 
     loop {
-        let mut changed =
-            propagate_equal_signatures(graph, &operation_ids, &mut relation, Direction::Forward);
-        changed |=
-            propagate_equal_signatures(graph, &operation_ids, &mut relation, Direction::Backward);
+        let mut changed = propagate_equal_sources(graph, &operation_ids, &mut relation);
+        changed |= propagate_equal_outputs(graph, &operation_ids, &mut relation);
         if !changed {
             return Ok(relation);
         }
@@ -64,41 +62,61 @@ fn validate_edge_shapes<O>(graph: &OpenHypergraph<O, Operation>) -> Result<(), S
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-enum Direction {
-    Forward,
-    Backward,
-}
-
-fn propagate_equal_signatures<O>(
+fn propagate_equal_sources<O>(
     graph: &OpenHypergraph<O, Operation>,
     operation_ids: &[usize],
     relation: &mut UnionFind,
-    direction: Direction,
 ) -> bool {
     let mut groups: BTreeMap<(usize, Vec<usize>), usize> = BTreeMap::new();
     let mut changed = false;
 
     for (edge_id, &operation_id) in operation_ids.iter().enumerate() {
         let edge = &graph.hypergraph.adjacency[edge_id];
-        let (premises, conclusions) = match direction {
-            Direction::Forward => (&edge.sources, &edge.targets),
-            Direction::Backward => (&edge.targets, &edge.sources),
-        };
-        let signature = premises.iter().map(|node| relation.find(node.0)).collect();
+        let signature = edge
+            .sources
+            .iter()
+            .map(|node| relation.find(node.0))
+            .collect();
         match groups.entry((operation_id, signature)) {
             Entry::Occupied(entry) => {
                 let representative = &graph.hypergraph.adjacency[*entry.get()];
-                let representative_conclusions = match direction {
-                    Direction::Forward => &representative.targets,
-                    Direction::Backward => &representative.sources,
-                };
-                for (left, right) in representative_conclusions.iter().zip(conclusions) {
+                for (left, right) in representative.targets.iter().zip(&edge.targets) {
                     changed |= relation.union(left.0, right.0);
                 }
             }
             Entry::Vacant(entry) => {
                 entry.insert(edge_id);
+            }
+        }
+    }
+
+    changed
+}
+
+/// Treat each (generator, output position) as an injective constructor head.
+/// Rebuild groups each round because unions may change their target classes.
+fn propagate_equal_outputs<O>(
+    graph: &OpenHypergraph<O, Operation>,
+    operation_ids: &[usize],
+    relation: &mut UnionFind,
+) -> bool {
+    let mut groups: BTreeMap<(usize, usize, usize), usize> = BTreeMap::new();
+    let mut changed = false;
+
+    for (edge_id, &operation_id) in operation_ids.iter().enumerate() {
+        let edge = &graph.hypergraph.adjacency[edge_id];
+        for (output, target) in edge.targets.iter().enumerate() {
+            let key = (operation_id, output, relation.find(target.0));
+            match groups.entry(key) {
+                Entry::Occupied(entry) => {
+                    let representative = &graph.hypergraph.adjacency[*entry.get()];
+                    for (left, right) in representative.sources.iter().zip(&edge.sources) {
+                        changed |= relation.union(left.0, right.0);
+                    }
+                }
+                Entry::Vacant(entry) => {
+                    entry.insert(edge_id);
+                }
             }
         }
     }
@@ -157,7 +175,7 @@ mod tests {
                         .targets
                         .iter()
                         .zip(&right.targets)
-                        .all(|(left, right)| relation.equivalent(left.0, right.0))
+                        .any(|(left, right)| relation.equivalent(left.0, right.0))
                     {
                         for (left, right) in left.sources.iter().zip(&right.sources) {
                             changed |= relation.union(left.0, right.0);
@@ -213,7 +231,7 @@ mod tests {
     }
 
     #[test]
-    fn backward_saturation_requires_every_target_port() {
+    fn backward_saturation_uses_one_corresponding_target_port() {
         let mut graph = TestGraph::empty();
         let left_input = node(&mut graph);
         let right_input = node(&mut graph);
@@ -224,7 +242,70 @@ mod tests {
         graph.new_edge(operation("f"), ([right_input], [shared, right_output]));
 
         let mut relation = wire_saturation(&graph).expect("valid saturation");
-        assert!(!relation.equivalent(left_input.0, right_input.0));
+        assert!(relation.equivalent(left_input.0, right_input.0));
+        assert!(relation.equivalent(left_output.0, right_output.0));
+    }
+
+    #[test]
+    fn later_output_match_unifies_all_inputs_and_then_remaining_outputs() {
+        let mut graph = TestGraph::empty();
+        let left_inputs: Vec<_> = (0..3).map(|_| node(&mut graph)).collect();
+        let right_inputs: Vec<_> = (0..3).map(|_| node(&mut graph)).collect();
+        let left_outputs: Vec<_> = (0..2).map(|_| node(&mut graph)).collect();
+        let right_outputs: Vec<_> = (0..2).map(|_| node(&mut graph)).collect();
+        let shared = node(&mut graph);
+        graph.new_edge(
+            operation("f"),
+            (
+                left_inputs.clone(),
+                [left_outputs[0], left_outputs[1], shared],
+            ),
+        );
+        graph.new_edge(
+            operation("f"),
+            (
+                right_inputs.clone(),
+                [right_outputs[0], right_outputs[1], shared],
+            ),
+        );
+
+        let mut relation = wire_saturation(&graph).expect("valid saturation");
+        for (left, right) in left_inputs.iter().zip(&right_inputs) {
+            assert!(relation.equivalent(left.0, right.0));
+        }
+        for (left, right) in left_outputs.iter().zip(&right_outputs) {
+            assert!(relation.equivalent(left.0, right.0));
+        }
+        assert!(!relation.equivalent(left_inputs[0].0, left_inputs[1].0));
+    }
+
+    #[test]
+    fn backward_saturation_requires_the_same_output_position() {
+        let mut graph = TestGraph::empty();
+        let left = node(&mut graph);
+        let right = node(&mut graph);
+        let shared = node(&mut graph);
+        let other_left = node(&mut graph);
+        let other_right = node(&mut graph);
+        graph.new_edge(operation("f"), ([left], [shared, other_left]));
+        graph.new_edge(operation("f"), ([right], [other_right, shared]));
+
+        let mut relation = wire_saturation(&graph).expect("valid saturation");
+        assert!(!relation.equivalent(left.0, right.0));
+        assert!(!relation.equivalent(other_left.0, other_right.0));
+    }
+
+    #[test]
+    fn backward_saturation_requires_the_same_generator() {
+        let mut graph = TestGraph::empty();
+        let left = node(&mut graph);
+        let right = node(&mut graph);
+        let shared = node(&mut graph);
+        graph.new_edge(operation("f"), ([left], [shared]));
+        graph.new_edge(operation("g"), ([right], [shared]));
+
+        let mut relation = wire_saturation(&graph).expect("valid saturation");
+        assert!(!relation.equivalent(left.0, right.0));
     }
 
     #[test]
@@ -273,15 +354,15 @@ mod tests {
     }
 
     #[test]
-    fn zero_coarity_edges_saturate_their_sources() {
+    fn zero_coarity_edges_do_not_saturate_their_sources() {
         let mut graph = TestGraph::empty();
         let left = node(&mut graph);
         let right = node(&mut graph);
-        graph.new_edge(operation("discard"), ([left], []));
-        graph.new_edge(operation("discard"), ([right], []));
+        graph.new_edge(operation("sink"), ([left], []));
+        graph.new_edge(operation("sink"), ([right], []));
 
         let mut relation = wire_saturation(&graph).expect("valid saturation");
-        assert!(relation.equivalent(left.0, right.0));
+        assert!(!relation.equivalent(left.0, right.0));
     }
 
     #[test]
@@ -338,28 +419,30 @@ mod tests {
 
     #[test]
     fn grouped_saturation_matches_reference() {
-        for seed in 0..64usize {
-            let mut graph = TestGraph::empty();
-            let nodes: Vec<NodeId> = (0..7).map(|_| node(&mut graph)).collect();
-            let mut state = seed + 1;
-            for edge in 0..8 {
-                state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-                let a = state % nodes.len();
-                state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-                let b = state % nodes.len();
-                state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-                let c = state % nodes.len();
-                let label = if edge % 2 == 0 { "f" } else { "g" };
-                graph.new_edge(operation(label), ([nodes[a], nodes[b]], [nodes[c]]));
-            }
+        for (arity, coarity) in [(0, 0), (0, 1), (1, 0), (1, 1), (2, 3), (3, 2)] {
+            for seed in 0..64usize {
+                let mut graph = TestGraph::empty();
+                let nodes: Vec<NodeId> = (0..7).map(|_| node(&mut graph)).collect();
+                let mut state = seed + 1;
+                let mut next_node = || {
+                    state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    nodes[state % nodes.len()]
+                };
+                for edge in 0..8 {
+                    let sources: Vec<_> = (0..arity).map(|_| next_node()).collect();
+                    let targets: Vec<_> = (0..coarity).map(|_| next_node()).collect();
+                    let label = if edge % 2 == 0 { "f" } else { "g" };
+                    graph.new_edge(operation(label), (sources, targets));
+                }
 
-            let mut expected = reference_wire_saturation(&graph).expect("valid reference");
-            let mut actual = wire_saturation(&graph).expect("valid saturation");
-            assert_eq!(
-                relation_matrix(&mut actual, nodes.len()),
-                relation_matrix(&mut expected, nodes.len()),
-                "seed {seed}"
-            );
+                let mut expected = reference_wire_saturation(&graph).expect("valid reference");
+                let mut actual = wire_saturation(&graph).expect("valid saturation");
+                assert_eq!(
+                    relation_matrix(&mut actual, nodes.len()),
+                    relation_matrix(&mut expected, nodes.len()),
+                    "profile {arity} -> {coarity}, seed {seed}"
+                );
+            }
         }
     }
 }

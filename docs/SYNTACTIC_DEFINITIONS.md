@@ -3,8 +3,8 @@
 This document describes the motivation, pitfalls, and design of first-class
 support for "user definitions" in proofs.
 It borrows heavily from the first-class definitions in metamath zero, but has
-one major design flaw intended to be corrected in a future version (See
-"flaws".)
+one major design nit intended to be corrected in a future version (See
+"nits".)
 
 # Motivation
 
@@ -28,7 +28,7 @@ There are multiple benefits to writing `continuous-at` instead of its full defin
 1. The proof statement is more readable
 2. The proof statement is *shorter* (inlining *all* definitions can potentially
    lead to *much* larger code)
-3. One can hide existential variables behind the definition
+3. One can hide quantified variables behind the definition
 
 With regards to (3), notice that we can write a definition like "nonempty" below.
 
@@ -64,7 +64,7 @@ Metamath Zero addresses this problem with *first class support* for definitions.
 
 ## Definitions
 
-In Metamath, the general form of a definition is below (modulo metavariable
+In Metamath, definitions are generally in the form below (modulo metavariable
 ordering):
 
     |- def-name(x₀, x₁, ... xₙ) ↔ def-body(x₀, x₁, ... xₙ, xₙ₊₁, ..., xₙ₊ₘ)
@@ -98,7 +98,7 @@ without adding more axioms.
 Even the simplest case, where it appears under a 'provability' marker, the
 definition cannot be used:
 
-    (def and.cong : |- and(φ, ψ) -> |- ¬(φ → ¬ψ) = ??? how to prove ???)
+    (def and.cong : |- and(φ, ψ) -> |- ¬(φ → ¬ψ) = sorry)
 
 So it seems to use this axiom, we need an *infinite* number of congruence rules
 defining how we can 'unpack' the and axiom: one for each possible context!
@@ -119,36 +119,50 @@ to express the idea of a (congruent) definition.
 
 For this reason, the syntactic definition elaboration consists of two parts:
 
-- Trusted code defines a 'macro' which defines how definitions are expanded
-- Untrusted code 'calls' the macro to make a definition.
+- The checker accepts an optional flag, `--allow-defs <constructor-name>`
+- Untrusted code makes definitions of the form <symbol-name> <constructor-name> <body>
 
-In our example, there are then two parts.
+To illustrate this, we'll use the `df-nonempty` example from above, because it
+has a 'hidden variable' `x`.
+Our desired end state consists of two things:
 
-    (declare syntax                      # a syntactic definition
-        (!name : !m -> !n)               # variable arity definition
-        (() -> |- !def-name ↔ !def-body) # written in shorthand, but
+    # A symbol in the syntax, "nonempty(A)"
+    (arr syntax def.nonempty : 1 -> 1)
+
+    # An *axiom* in the proof category, "def.nonempty"
+    (arr def.nonempty : () -> |- nonempty(A) ↔ ∃ x . x ∈ A)
+
+How do we get there? First, the "macro" in trusted code specifies:
+
+- The symbol name and arity `m`; it is assumed to have coarity `1` (`nonempty` in our example)
+- The *body* as an `n -> 1` map
+- The *symbol constructor* as an `n -> 1` map
+
+Then (untrusted) user code can declare a definition:
+
+    (!definition
+        (nonempty : 1 -> 1)         # symbol, arity and coarity (coarity must always be 1)
+        ([x A . x A] {[.x] ∈ } ∃)   # Body: (∃ x . x ∈ A)
+        ([x A . A] nonempty)        # symbol constructor from body context
     )
 
-A user then writes
+Internally, when checking is run with `--allow-defs`, every `!definition` is then unpacked into
+a new symbol (arr) in the syntax category, plus the 
 
-    (define syntax (and : 2 -> 1) and ({_ ¬} → ¬))
-
-Notice that the user declaration specifies *precisely* these parts:
-
-- The symbol name, `and`
-- The arity and coarity `2` and `1`
-- The *hexpr* for the symbol name *in metavariable context of the body*
-    - (Note: this must *always* be of the form `([...] !name)`
-- The body of the definiton, as a hexpr from the metavariable context.
+So for example to check set.mm, we use `--allow-defs ↔`.
 
 Lastly, note that in order for a definition to be well-founded, we must
-completely disallow recursion. This amounts to a *cycle check* in definitions.
+completely disallow recursion.
+This amounts to a *cycle check* in definitions.
 
 This is our design; nevertheless, some flaws remain- we cover these below.
 
-# Flaws
+# Nits
 
-- Some theories aren't even expressive enough to 'internalise' a notion of
-  definition in this manner.
-- In this case, we cannot have definitions at all!
-- We need a better way...
+A minor issue with this design is its restrictiveness: definitions assume some kind of "biconditional shaped" syntax which the symbol and body can be nested under as syntax.
+In addition, both the symbol and body must have coarity 1.
+
+More problematically though, this prevents adding definitions to theories which
+aren't expressive enough to `internalise` a notion of definition.
+For example, in a theory without biimplication, there may be no way to have
+definitions at all!

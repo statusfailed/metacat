@@ -460,7 +460,7 @@ mod tests {
     }
 
     #[test]
-    fn consistency_rejects_one_head_with_distinct_arguments() {
+    fn consistency_waits_for_projected_output_arguments_to_saturate() {
         let mut graph = CheckGraph::empty();
         let left_input = node(&mut graph);
         let right_input = node(&mut graph);
@@ -472,12 +472,18 @@ mod tests {
             operation("f"),
             ([right_input], [shared_output, right_output]),
         );
-        let saturation = saturation_of(&graph);
-
+        let size = graph.hypergraph.nodes.len();
+        let unsaturated = FiniteFunction::new(VecArray((0..size).collect()), size).unwrap();
         assert!(matches!(
-            check_consistency(&graph, &saturation),
+            check_consistency(&graph, &unsaturated),
             Err(Error::DefinitionClash { .. })
         ));
+        let saturation = saturation_of(&graph);
+        assert_eq!(
+            saturation.table.0[left_input.0],
+            saturation.table.0[right_input.0]
+        );
+        check_consistency(&graph, &saturation).expect("saturation resolves the argument mismatch");
     }
 
     #[test]
@@ -501,6 +507,25 @@ mod tests {
         graph.new_node("left");
         graph.new_node("right");
         let saturation = FiniteFunction::new(VecArray(vec![0, 0]), 1).unwrap();
+
+        assert!(matches!(
+            check_consistency(&graph, &saturation),
+            Err(Error::InconsistentNodeLabels { .. })
+        ));
+    }
+
+    #[test]
+    fn backward_merges_expose_node_label_clashes() {
+        let mut graph = OpenHypergraph::<&str, Operation>::empty();
+        let left = graph.new_node("left");
+        let right = graph.new_node("right");
+        let shared = graph.new_node("output");
+        let other_left = graph.new_node("output");
+        let other_right = graph.new_node("output");
+        graph.new_edge(operation("f"), ([left], [shared, other_left]));
+        graph.new_edge(operation("f"), ([right], [shared, other_right]));
+        let mut relation = wire_saturation(&graph).unwrap();
+        let saturation = quotient_mapping(&mut relation, graph.hypergraph.nodes.len());
 
         assert!(matches!(
             check_consistency(&graph, &saturation),

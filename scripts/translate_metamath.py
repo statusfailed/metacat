@@ -3,7 +3,7 @@
 
 Usage (Python 3.10+, standard library only)::
 
-    python3 translate_metamath.py set.mm -o examples/set.hex --check
+    python3 scripts/translate_metamath.py set.mm -o examples/set.hex --check
     cargo run -- check examples/set.hex
 
 The input must be self-contained: $[ includes $] are not supported. Syntax is
