@@ -30,23 +30,15 @@ There are multiple benefits to writing `continuous-at` instead of its full defin
    lead to *much* larger code)
 3. One can hide quantified variables behind the definition
 
-With regards to (3), notice that we can write a definition like "nonempty" below.
-
-    nonempty(A) :=  ∃x. x ∈ A
-
-Here, when we write `nonempty` in a proof, we need not let the existential
-binder metavar `x` clutter our proof; we can simply ignore it until it's time
-to unpack the definition.
-
 So how do we work with such definitions?
 
 ## Manual Definitions and Trust
 
 In Metamath one simply introduces a definition manually.
-For example, we introduce a symbol `nonempty : 1 -> 1`,
+For example, we introduce a symbol `and : 2 -> 1`,
 and separately an axiom
 
-    df-nonempty : () -> |- nonempty(A) ↔ ∃ x . x ∈ A
+    df-and : () -> |- and(φ, ψ) ↔ ¬(φ → ¬ψ)
 
 Mechanically, this is fine; the problem is *trust*.
 
@@ -64,10 +56,10 @@ Metamath Zero addresses this problem with *first class support* for definitions.
 
 ## Definitions
 
-In Metamath, definitions are generally in the form below (modulo metavariable
-ordering):
+For now, consider definitions where the symbol takes every metavariable used
+by its body as an argument:
 
-    |- def-name(x₀, x₁, ... xₙ) ↔ def-body(x₀, x₁, ... xₙ, xₙ₊₁, ..., xₙ₊ₘ)
+    |- def-name(x₀, x₁, ... xₙ) ↔ def-body(x₀, x₁, ... xₙ)
 
 Notice that a definition requires two things:
 
@@ -87,7 +79,7 @@ One approach is to interpret this as adding a symbol `and : 2 -> 1`:
 
     (def and : 2 -> 1 = ({_ ¬} → ¬))
 
-of inference rules to the proof category:
+together with a pair of inference rules in the proof category:
 
     # written in 'infix shorthand'
     (arr def.and.fwd : and(φ, ψ) -> ¬(φ → ¬ψ))
@@ -106,10 +98,17 @@ defining how we can 'unpack' the and axiom: one for each possible context!
 ## Solution
 
 Our solution follows Metamath's.
-Each definition introduces a *biconditional*.
-Returning to our `and` example, this means an arrow
+We express the definition using a *biconditional*. For `and`, we want the theorem
+(written in infix shorthand):
 
-    (arr def.and : () -> |- and(φ, ψ) ↔ ¬(φ → ¬ψ))
+    dfand : () -> |- and(φ, ψ) ↔ ¬(φ → ¬ψ)
+
+Expanding `and` on the left gives
+
+    |- ¬(φ → ¬ψ) ↔ ¬(φ → ¬ψ)
+
+which is an instance of biconditional reflexivity. Every metavariable in the
+body is an argument of `and`, so expansion needs no additional variables.
 
 This is straightforward and works for first order logic.
 It unfortunately has some deficiencies.
@@ -125,39 +124,93 @@ For this reason, the syntactic definition elaboration consists of two parts:
 The hexpr must interpret as a `2 -> 1` map in the syntax category, taking the
 symbol application and body to the complete judgment, including any provability marker.
 
-To illustrate this, we'll use the `df-nonempty` example from above, because it
-has a 'hidden variable' `x`.
-Our desired end state consists of two things:
-
-    # A symbol in the syntax, "nonempty(A)"
-    (arr syntax def.nonempty : 1 -> 1)
-
-    # An *axiom* in the proof category, "def.nonempty"
-    (arr def.nonempty : () -> |- nonempty(A) ↔ ∃ x . x ∈ A)
-
-How do we get there? First, the "macro" in trusted code specifies:
-
-- The symbol name and arity `m`; it is assumed to have coarity `1` (`nonempty` in our example)
-- The *body* as an `n -> 1` map
-- The *symbol constructor* as an `n -> 1` map
-
-Then (untrusted) user code can declare a definition in the form of both "sides"
-of the implication.
-Note that the left hand side (the symbol) MUST be of the form `projection ; symbol-name`.
+For example, untrusted code can declare `and` as follows:
 
     (!definition
-        (nonempty : 1 -> 1)         # symbol, arity and coarity (coarity must always be 1)
-        ([x A . A] nonempty)        # symbol constructor from body context
-        ([x A . x A] {[.x] ∈ } ∃)   # Body: (∃ x . x ∈ A)
+        (and : 2 -> 1)             # symbol, arity and coarity
+        ([φ ψ] and)                # symbol application
+        ([φ ψ] {_ ¬} → ¬)          # body: ¬(φ → ¬ψ)
     )
 
-Internally, when checking is run with `--allow-defs`, every `!definition` is
-then unpacked into a new symbol (arr) in the syntax category, plus the axiom
-using the authorized map to relate the symbol application to its body.
+The symbol has shape `m -> 1`. Its application and body are both `n -> 1` maps
+from the same metavariable context. The symbol application MUST have the form
+`projection ; symbol-name`, selecting distinct context inputs as arguments.
+For `and`, this projection is the identity: both inputs are public arguments.
 
 For example, we use `--allow-defs '(↔ |-)'`, supplying the composite `↔ ; |-` directly.
+The elaborator introduces `and` in the syntax category and provides the
+definition theorem above. Its justification is reflexivity; the next section
+makes the justification step explicit when the body uses hidden variables.
 
-Lastly, note that in order for a definition to be well-founded, we must
+# Hidden Variables and Justification
+
+Now consider a definition whose body uses a metavariable that is not an argument
+of the defined symbol:
+
+    nonempty(A) := ∃x. x ∈ A
+
+Here `x` is a hidden variable: writing `nonempty(A)` saves us from supplying a
+name for the existential binder. The proposed declaration is:
+
+    (!definition
+        (nonempty : 1 -> 1)
+        ([x A . A] nonempty)        # only A is a public argument
+        ([x A . x A] {[.x] ∈ } ∃)   # body: ∃x. x ∈ A
+    )
+
+Unlike `and`, expanding `nonempty(A)` requires choosing an additional variable.
+We must justify that the resulting formula is independent of this choice.
+We cannot simply permit arbitrary extra metavariables in the body. For example,
+
+    bad(A) := x ∈ A
+
+would give both `|- (bad(A) ↔ x ∈ A)` and `|- (bad(A) ↔ y ∈ A)`.
+Combining these proves `|- (x ∈ A ↔ y ∈ A)`, a false claim in general.
+Requiring `x` and `y` to be disjoint from `A` does not fix this problem.
+
+For `nonempty`, the required justification is a theorem of the existing logic:
+
+    nonempty-just : () -> |- ((∃x. x ∈ A) ↔ (∃y. y ∈ A))
+
+This is a bound-variable-renaming theorem, with DV conditions `x # y`,
+`x # A`, and `y # A`. Its proof does not use `nonempty`.
+
+The elaborator introduces the syntax generator `nonempty : 1 -> 1` together
+with a *conditional* proof rule, using the same DV conditions:
+
+    df-nonempty : |- ((∃x. x ∈ A) ↔ (∃y. y ∈ A))
+                   -> |- (nonempty(A) ↔ ∃x. x ∈ A)
+
+Composing the justification with this rule gives the theorem we want:
+
+    dfnonempty : () -> |- (nonempty(A) ↔ ∃x. x ∈ A)
+    dfnonempty = nonempty-just ; df-nonempty
+
+Thus `df-nonempty` is a `1 -> 1` proof arrow, while `dfnonempty` is a `0 -> 1`
+proof arrow. The latter needs only `x # A`; `y` is internal to its proof.
+
+## Constructing the Premise
+
+The macro determines the justification from the body and the projection in the
+symbol application. It does not need to recognize quantifiers:
+
+1. Inputs selected by the projection are public; the remaining inputs are hidden.
+2. Make two copies of the body graph, sharing their public inputs but keeping
+   the hidden inputs separate. Preserve sharing within each copy.
+3. Apply the authorized judgment hexpr to the two body outputs to obtain the
+   premise. Apply it to the symbol application and the first body copy to obtain
+   the conclusion.
+
+For `nonempty`, this constructs the premise of `df-nonempty` above.
+For `bad`, it demands a proof of `|- (x ∈ A ↔ y ∈ A)`.
+For `and`, there are no hidden inputs, so both copies have the same arguments
+and the justification is biconditional reflexivity.
+
+The user supplies the justification proof in the existing theory, without
+using the new definition. The exact DV annotation policy and the general
+conservativity conditions on the authorized judgment map remain to be specified.
+
+Finally, in order for definitions to be well-founded, we must
 completely disallow recursion.
 This amounts to a *cycle check* in definitions.
 
