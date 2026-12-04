@@ -30,6 +30,7 @@ fn check_definition(theory: &Theory, name: &str) -> Result<(), Error> {
         declaration.type_maps.0.clone(),
         declaration.type_maps.1.clone(),
         &mut declaration.definition.clone().unwrap(),
+        None,
     )
     .map(|_| ())
 }
@@ -72,7 +73,7 @@ fn isolated_proof_nodes_are_rejected() {
     let mut proof = Term::empty();
     proof.new_node(());
     assert!(matches!(
-        check(&theory, Term::empty(), Term::empty(), &mut proof),
+        check(&theory, Term::empty(), Term::empty(), &mut proof, None),
         Err(Error::NonMonogamousProof)
     ));
 }
@@ -111,7 +112,7 @@ fn pending_identifications_are_applied_before_structure_checks() {
     proof.unify(start, end);
 
     assert!(matches!(
-        check(&theory, Term::empty(), Term::empty(), &mut proof),
+        check(&theory, Term::empty(), Term::empty(), &mut proof, None),
         Err(Error::CyclicProof)
     ));
     assert_eq!(proof.hypergraph.nodes.len(), 2);

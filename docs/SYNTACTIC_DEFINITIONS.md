@@ -261,6 +261,28 @@ This amounts to a *cycle check* in definitions.
 
 This is our design; nevertheless, some flaws remain- we cover these below.
 
+## Using the Implementation
+
+The executable example is [`examples/syntactic-definitions.hex`](../examples/syntactic-definitions.hex).
+The current hexpr parser uses ASCII names, so it writes `iff` for `↔`:
+
+    cargo run -- check --allow-defs '(iff |-)' examples/syntactic-definitions.hex
+
+Inside a proof theory, `!definition` introduces its symbol in that theory's
+syntax category and a conditional rule named `df-<symbol>` in the proof theory.
+The numeric symbol profile currently requires a syntax category over `nat`.
+The user proves the final theorem by composing a justification with this rule;
+even definitions without hidden inputs require a justification, such as reflexivity.
+At top level, prefix the declaration with its proof theory:
+`(!definition proof (d : 1 -> 1) ...application... ...body...)`.
+
+Library callers pass the authorization hexpr to
+`TheorySet::from_raw_with_definitions`, `from_text_with_definitions`, or
+`from_files_with_definitions`, and then as the final `Option<&Hexpr>` argument
+to `check` or `dv_check`. The checking argument must match the hexpr used during
+loading. Existing loaders default to no authorization. Use `dv_check` to enforce
+the generated freshness conditions; `check` performs ordinary checking only.
+
 # Nits
 
 A minor issue with this design is its restrictiveness: definitions assume some kind of "biconditional shaped" syntax which the symbol and body can be nested under as syntax.

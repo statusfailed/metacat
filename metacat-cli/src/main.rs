@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use colored::Colorize;
-use hexpr::Operation;
+use hexpr::{Hexpr, Operation};
 use metacat::check::check;
 use metacat::dv::dv_check;
 use metacat::syntax::SyntaxGraph;
@@ -34,6 +34,10 @@ enum Command {
         #[arg(long)]
         theory: Option<String>,
 
+        /// Authorize syntactic definitions using a syntax hexpr of shape 2 -> 1.
+        #[arg(long, value_name = "HEXPR", value_parser = parse_judgment)]
+        allow_defs: Option<Hexpr>,
+
         /// Theory files to load together.
         #[arg(required = true)]
         paths: Vec<PathBuf>,
@@ -63,6 +67,10 @@ enum ArrowFormat {
         /// Direction in which the rendered graph flows.
         #[arg(short, long, value_enum, default_value_t = Orientation::Lr)]
         orientation: Orientation,
+
+        /// Judgment hexpr used to elaborate syntactic definitions, e.g. '(iff |-)'.
+        #[arg(long, value_name = "HEXPR", value_parser = parse_judgment)]
+        allow_defs: Option<Hexpr>,
     },
 }
 
@@ -73,13 +81,29 @@ fn main() -> anyhow::Result<()> {
     }
 
     match cli.command {
-        Command::Check { theory, paths } => check_files(theory, paths),
+        Command::Check {
+            theory,
+            paths,
+            allow_defs,
+        } => check_files(theory, paths, allow_defs.as_ref()),
         Command::Arrow { format } => arrow(format),
     }
 }
 
-fn check_files(theory: Option<String>, paths: Vec<PathBuf>) -> anyhow::Result<()> {
-    let theories = TheorySet::from_files(paths)?;
+fn parse_judgment(text: &str) -> Result<Hexpr, String> {
+    let mut expressions = hexpr::parse_hexprs(text).map_err(|e| e.to_string())?;
+    if expressions.len() != 1 {
+        return Err("expected one judgment hexpr".into());
+    }
+    Ok(expressions.remove(0))
+}
+
+fn check_files(
+    theory: Option<String>,
+    paths: Vec<PathBuf>,
+    allow_defs: Option<&Hexpr>,
+) -> anyhow::Result<()> {
+    let theories = TheorySet::from_files_with_definitions(paths, allow_defs)?;
     let failures = match theory {
         Some(theory_name) => {
             let theory_id = TheoryId(theory_name.parse()?);
@@ -90,13 +114,13 @@ fn check_files(theory: Option<String>, paths: Vec<PathBuf>) -> anyhow::Result<()
             if matches!(theory, Theory::Nat) {
                 anyhow::bail!("theory '{theory_id}' is builtin and cannot be checked");
             }
-            check_theory(&theory_id, theory)
+            check_theory(&theory_id, theory, allow_defs)
         }
         None => theories
             .theories
             .iter()
             .filter(|(_, theory)| !matches!(theory, Theory::Nat))
-            .map(|(theory_id, theory)| check_theory(theory_id, theory))
+            .map(|(theory_id, theory)| check_theory(theory_id, theory, allow_defs))
             .sum(),
     };
 
@@ -107,7 +131,7 @@ fn check_files(theory: Option<String>, paths: Vec<PathBuf>) -> anyhow::Result<()
     }
 }
 
-fn check_theory(theory_id: &TheoryId, theory: &Theory) -> usize {
+fn check_theory(theory_id: &TheoryId, theory: &Theory, allow_defs: Option<&Hexpr>) -> usize {
     let Theory::Theory { arrows, .. } = theory else {
         return 0;
     };
@@ -126,6 +150,7 @@ fn check_theory(theory_id: &TheoryId, theory: &Theory) -> usize {
             target,
             declaration.ar.as_ref(),
             &mut definition,
+            allow_defs,
         ) {
             Ok(_result) => println!(
                 "{} {} {} : {} -> {}",
@@ -160,7 +185,8 @@ fn arrow(format: ArrowFormat) -> anyhow::Result<()> {
             name,
             paths,
             orientation,
-        } => render_svg(theory_name, name, paths, orientation),
+            allow_defs,
+        } => render_svg(theory_name, name, paths, orientation, allow_defs.as_ref()),
     }
 }
 
@@ -169,8 +195,9 @@ fn render_svg(
     name: String,
     paths: Vec<PathBuf>,
     orientation: Orientation,
+    allow_defs: Option<&Hexpr>,
 ) -> anyhow::Result<()> {
-    let theories = TheorySet::from_files(paths)?;
+    let theories = TheorySet::from_files_with_definitions(paths, allow_defs)?;
     let theory_id = TheoryId(theory_name.parse()?);
     let theory = theories
         .theories
@@ -191,7 +218,7 @@ fn render_svg(
         .map_err(|quotient| anyhow::anyhow!("unable to quotient definition: {quotient:?}"))?;
 
     let (source, target) = declaration.type_maps.clone();
-    let labels = match check(theory, source, target, &mut term) {
+    let labels = match check(theory, source, target, &mut term, allow_defs) {
         Ok(result) => {
             let syntax = SyntaxGraph::from_saturation(&result.phi, &result.saturation)?;
             let syntax_labels = syntax.labels()?;
@@ -244,10 +271,16 @@ mod tests {
         ])
         .expect("valid check command");
 
-        let Command::Check { theory, paths } = cli.command else {
+        let Command::Check {
+            theory,
+            paths,
+            allow_defs,
+        } = cli.command
+        else {
             panic!("expected check command");
         };
         assert!(cli.color);
+        assert!(allow_defs.is_none());
         assert_eq!(theory.as_deref(), Some("proof"));
         assert_eq!(
             paths,
@@ -277,6 +310,7 @@ mod tests {
                     name,
                     paths,
                     orientation,
+                    allow_defs,
                 },
         } = cli.command
         else {
@@ -289,5 +323,21 @@ mod tests {
             [PathBuf::from("syntax.hex"), PathBuf::from("proof.hex")]
         );
         assert_eq!(orientation, Orientation::Tb);
+        assert!(allow_defs.is_none());
+    }
+
+    #[test]
+    fn parses_definition_authorization() {
+        let cli =
+            Cli::try_parse_from(["metacat", "check", "--allow-defs", "(iff |-)", "proof.hex"])
+                .unwrap();
+        let Command::Check { allow_defs, .. } = cli.command else {
+            panic!("expected check")
+        };
+        assert_eq!(allow_defs, Some(parse_judgment("(iff |-)").unwrap()));
+        assert!(
+            Cli::try_parse_from(["metacat", "check", "--allow-defs", "iff |-", "proof.hex"])
+                .is_err()
+        );
     }
 }

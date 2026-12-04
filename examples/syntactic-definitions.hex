@@ -1,0 +1,46 @@
+# cargo run -- check --allow-defs '(iff |-)' examples/syntactic-definitions.hex
+
+(theory syntax nat {
+  (arr not : 1 -> 1)
+  (arr implies : 2 -> 1)
+  (arr iff : 2 -> 1)
+  (arr |- : 1 -> 1)
+  (arr in : 2 -> 1)
+  (arr exists : 2 -> 1)
+})
+
+# A small trusted fragment: reflexivity and bound-variable renaming.
+(theory proof syntax {
+  (arr biid : [p .] -> ([p . p p] iff |-))
+  (arr rename (dv ({del del} sel))
+    : [x y A .]
+    -> ([x y A . x x A y y A] {({_ in} exists) ({_ in} exists)} iff |-))
+
+  (!definition
+    (and : 2 -> 1)
+    ([ph ps] and)
+    ([ph ps] {_ not} implies not))
+
+  (!definition
+    (nonempty : 1 -> 1)
+    (dv (del sel))
+    ([x A . A] nonempty)
+    ([x A . x A] {[.x] in} exists))
+
+  # The generated df-and rule requires reflexivity as its premise.
+  (def dfand
+    : [p q .]
+    -> ([p q . p q p q] {and ({_ not} implies not)} iff |-)
+    = (biid df-and))
+
+  (def nonempty-just (dv ({del del} sel))
+    : [x y A .]
+    -> ([x y A . x x A y y A] {({_ in} exists) ({_ in} exists)} iff |-)
+    = rename)
+
+  # y is internal to this proof; its freshness is still checked there.
+  (def dfnonempty (dv (del sel))
+    : [x A .]
+    -> ([x A . A x x A] {nonempty ({_ in} exists)} iff |-)
+    = (nonempty-just df-nonempty))
+})

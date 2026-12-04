@@ -24,6 +24,17 @@ pub struct RawTheory {
     pub name: Operation,
     pub syntax_category: Operation,
     pub arrows: BTreeMap<Operation, RawTheoryArrow>,
+    pub syntactic_definitions: Vec<RawSyntacticDefinition>,
+}
+
+/// A symbol declaration, its projected application, and its defining body.
+#[derive(Clone, Debug)]
+pub struct RawSyntacticDefinition {
+    pub name: Operation,
+    pub arity: usize,
+    pub annotations: Vec<RawAnnotation>,
+    pub application: Hexpr,
+    pub body: Hexpr,
 }
 
 /// An uninterpreted declaration annotation written as `(kind value)`.
@@ -38,10 +49,11 @@ pub struct RawTheoryArrow {
 }
 
 #[derive(Clone, Debug)]
-/// A conservative raw extension of an existing theory by fresh definitions.
+/// A raw extension by proof definitions or syntactic definition declarations.
 pub struct Extension {
     pub theory: Operation,
     pub arrows: BTreeMap<Operation, RawTheoryArrow>,
+    pub syntactic_definitions: Vec<RawSyntacticDefinition>,
 }
 
 #[derive(Clone, Debug)]
@@ -176,6 +188,9 @@ impl RawTheorySet {
                     });
                 }
             }
+            theory
+                .syntactic_definitions
+                .extend(extension.syntactic_definitions);
         }
         Ok(self)
     }
@@ -238,6 +253,8 @@ impl RawTheory {
                 });
             }
         }
+        self.syntactic_definitions
+            .extend(other.syntactic_definitions);
 
         Ok(self)
     }
@@ -272,6 +289,12 @@ impl RawTheory {
         };
         let mut names = BTreeSet::new();
         for declaration in body {
+            if RawSyntacticDefinition::is_declaration(declaration) {
+                if RawSyntacticDefinition::parts(declaration).is_none() {
+                    return false;
+                }
+                continue;
+            }
             let Hexpr::Composition(parts) = declaration else {
                 return false;
             };
@@ -307,7 +330,19 @@ impl RawTheory {
         };
 
         let mut arrows = BTreeMap::new();
+        let mut syntactic_definitions = Vec::new();
         for declaration in body {
+            if RawSyntacticDefinition::is_declaration(&declaration) {
+                syntactic_definitions.push(
+                    RawSyntacticDefinition::from_hexpr(declaration).map_err(|declaration| {
+                        ParseRawError::InvalidArrowDeclaration {
+                            theory: name.clone(),
+                            declaration,
+                        }
+                    })?,
+                );
+                continue;
+            }
             let arrow = RawTheoryArrow::try_from_hexpr(declaration).map_err(|declaration| {
                 ParseRawError::InvalidArrowDeclaration {
                     theory: name.clone(),
@@ -331,6 +366,7 @@ impl RawTheory {
             name,
             syntax_category,
             arrows,
+            syntactic_definitions,
         })
     }
 }
@@ -357,7 +393,41 @@ impl Extension {
         let raw_arrow = RawTheoryArrow::from_validated_parts(parts, 2);
         let mut arrows = BTreeMap::new();
         arrows.insert(raw_arrow.name.clone(), raw_arrow);
-        Ok(Self { theory, arrows })
+        Ok(Self {
+            theory,
+            arrows,
+            syntactic_definitions: Vec::new(),
+        })
+    }
+
+    fn try_from_syntactic_definition(hexpr: Hexpr) -> Result<Self, Hexpr> {
+        let Hexpr::Composition(parts) = &hexpr else {
+            return Err(hexpr);
+        };
+        if parts.len() < 5 || !is_operation(&parts[0], "!definition") {
+            return Err(hexpr);
+        }
+        let Hexpr::Operation(theory) = &parts[1] else {
+            return Err(hexpr);
+        };
+        let theory = theory.clone();
+        let Hexpr::Composition(mut parts) = hexpr else {
+            unreachable!()
+        };
+        parts.remove(1);
+        let definition =
+            RawSyntacticDefinition::from_hexpr(Hexpr::Composition(parts)).map_err(|hexpr| {
+                let Hexpr::Composition(mut parts) = hexpr else {
+                    unreachable!()
+                };
+                parts.insert(1, Hexpr::Operation(theory.clone()));
+                Hexpr::Composition(parts)
+            })?;
+        Ok(Self {
+            theory,
+            arrows: BTreeMap::new(),
+            syntactic_definitions: vec![definition],
+        })
     }
 }
 
@@ -366,6 +436,10 @@ impl RawTopLevel {
         if RawTheory::is_valid_hexpr(&hexpr) {
             return RawTheory::from_hexpr(hexpr).map(Self::Theory);
         }
+        let hexpr = match Extension::try_from_syntactic_definition(hexpr) {
+            Ok(extension) => return Ok(Self::Extension(extension)),
+            Err(hexpr) => hexpr,
+        };
         let hexpr = match Extension::try_from_top_level_def(hexpr) {
             Ok(extension) => return Ok(Self::Extension(extension)),
             Err(hexpr) => hexpr,
@@ -375,6 +449,80 @@ impl RawTopLevel {
             return Err(ParseRawError::InvalidTopLevelDefinition(hexpr));
         }
         Err(ParseRawError::InvalidTheoryDeclaration(hexpr))
+    }
+}
+
+impl RawSyntacticDefinition {
+    fn is_declaration(hexpr: &Hexpr) -> bool {
+        matches!(hexpr, Hexpr::Composition(parts) if parts.first().is_some_and(|p| is_operation(p, "!definition")))
+    }
+
+    fn parts(hexpr: &Hexpr) -> Option<(&Operation, usize)> {
+        let Hexpr::Composition(parts) = hexpr else {
+            return None;
+        };
+        let [kind, Hexpr::Composition(symbol), annotations @ .., _, _] = &parts[..] else {
+            return None;
+        };
+        if !annotations
+            .iter()
+            .all(|annotation| matches!(annotation, Hexpr::Composition(pair) if pair.len() == 2))
+        {
+            return None;
+        }
+        let [
+            Hexpr::Operation(name),
+            colon,
+            Hexpr::Operation(arity),
+            arrow,
+            coarity,
+        ] = &symbol[..]
+        else {
+            return None;
+        };
+        if !is_operation(kind, "!definition")
+            || !is_operation(colon, ":")
+            || !is_operation(arrow, "->")
+            || !is_operation(coarity, "1")
+        {
+            return None;
+        }
+        Some((name, arity.as_str().parse().ok()?))
+    }
+
+    fn from_hexpr(hexpr: Hexpr) -> Result<Self, Hexpr> {
+        let Some((name, arity)) = Self::parts(&hexpr) else {
+            return Err(hexpr);
+        };
+        let name = name.clone();
+        let Hexpr::Composition(mut parts) = hexpr else {
+            unreachable!()
+        };
+        let body = parts.pop().unwrap();
+        let application = parts.pop().unwrap();
+        let annotations = parts
+            .drain(2..)
+            .map(|annotation| parse_annotation(annotation).expect("validated annotation"))
+            .collect();
+        Ok(Self {
+            name,
+            arity,
+            annotations,
+            application,
+            body,
+        })
+    }
+
+    fn to_hexpr_text(&self, theory: Option<&Operation>) -> String {
+        let prefix = theory.map(|t| format!("{t} ")).unwrap_or_default();
+        format!(
+            "(!definition {prefix}({} : {} -> 1){} {} {})",
+            self.name,
+            self.arity,
+            annotations_to_hexpr_text(&self.annotations),
+            self.application,
+            self.body
+        )
     }
 }
 
@@ -480,6 +628,11 @@ fn theory_to_hexpr_text(theory: &RawTheory) -> String {
         out.push_str(&arrow_to_hexpr_text(arrow));
         out.push('\n');
     }
+    for definition in &theory.syntactic_definitions {
+        out.push_str("  ");
+        out.push_str(&definition.to_hexpr_text(None));
+        out.push('\n');
+    }
     out.push_str("})");
     out
 }
@@ -489,6 +642,12 @@ fn extension_to_hexpr_text(extension: &Extension) -> String {
         .arrows
         .values()
         .map(|arrow| top_level_def_to_hexpr_text(&extension.theory, arrow))
+        .chain(
+            extension
+                .syntactic_definitions
+                .iter()
+                .map(|definition| definition.to_hexpr_text(Some(&extension.theory))),
+        )
         .collect::<Vec<_>>()
         .join("\n")
 }

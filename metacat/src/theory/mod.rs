@@ -74,6 +74,7 @@ pub mod graph;
 pub mod load;
 pub mod model;
 pub mod nat;
+pub mod syntactic_definitions;
 
 pub use ast::{MergeRawError, RawAnnotation, RawTheorySet};
 pub use graph::{

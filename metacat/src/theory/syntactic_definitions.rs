@@ -1,0 +1,475 @@
+//! Elaborate `!definition` into a syntax generator and a conditional proof rule.
+//!
+//! The application is validated as a projection followed by the new generator.
+//! Two copies of the body share public inputs and have separate hidden inputs;
+//! the authorized judgment turns them into the rule's justification premise.
+//! This module does not prove that premise or choose a logical equivalence.
+
+use super::ast::{RawSyntacticDefinition, RawTheoryArrow, RawTheorySet};
+use super::{Term, Theory, TheoryArrow, TheoryId, TheorySet};
+use crate::finrel::{FinRelSignature, FinRelTerm, FiniteRelation};
+use hexpr::{Hexpr, LVar, Operation, try_interpret};
+use open_hypergraphs::lax::NodeId;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, thiserror::Error)]
+#[error("Syntactic definition {definition}: {reason}")]
+pub struct SyntacticDefinitionError {
+    pub definition: Operation,
+    pub reason: String,
+}
+
+type Definitions = BTreeMap<Operation, Vec<RawSyntacticDefinition>>;
+
+fn error(name: &Operation, reason: impl Into<String>) -> SyntacticDefinitionError {
+    SyntacticDefinitionError {
+        definition: name.clone(),
+        reason: reason.into(),
+    }
+}
+
+/// Register all syntax generators before interpreting any theory's type maps.
+pub(super) fn declare_symbols(
+    raw: &mut RawTheorySet,
+    judgment: Option<&Hexpr>,
+) -> Result<Definitions, SyntacticDefinitionError> {
+    let definitions: Definitions = raw
+        .theories
+        .iter_mut()
+        .filter_map(|(name, theory)| {
+            (!theory.syntactic_definitions.is_empty()).then(|| {
+                (
+                    name.clone(),
+                    std::mem::take(&mut theory.syntactic_definitions),
+                )
+            })
+        })
+        .collect();
+    for (theory, declarations) in &definitions {
+        let syntax = raw.theories[theory].syntax_category.clone();
+        for declaration in declarations {
+            if judgment.is_none() {
+                return Err(error(
+                    &declaration.name,
+                    "requires an authorized judgment hexpr (--allow-defs)",
+                ));
+            }
+            let base = raw.theories.get_mut(&syntax).ok_or_else(|| {
+                error(
+                    &declaration.name,
+                    "requires a declared syntax theory over nat",
+                )
+            })?;
+            if base.syntax_category.as_str() != "nat" {
+                return Err(error(
+                    &declaration.name,
+                    "numeric symbol profiles require a syntax theory over nat",
+                ));
+            }
+            if base.arrows.contains_key(&declaration.name) {
+                return Err(error(
+                    &declaration.name,
+                    format!("symbol already declared in {syntax}"),
+                ));
+            }
+            base.arrows.insert(
+                declaration.name.clone(),
+                RawTheoryArrow {
+                    name: declaration.name.clone(),
+                    annotations: Vec::new(),
+                    type_maps: (op(&declaration.arity.to_string()), op("1")),
+                    definition: None,
+                },
+            );
+        }
+    }
+    Ok(definitions)
+}
+
+/// Build conditional rules as ordinary type spans, retaining readable raw maps.
+pub(super) fn elaborate_rules(
+    arrows: &mut BTreeMap<Operation, TheoryArrow>,
+    syntax: &Theory,
+    definitions: &[RawSyntacticDefinition],
+    judgment: &Hexpr,
+) -> Result<(), SyntacticDefinitionError> {
+    for definition in definitions {
+        let name = &definition.name;
+        let j = interpret(syntax, judgment, name)?;
+        if j.sources.len() != 2 || j.targets.len() != 1 {
+            return Err(error(name, "authorized judgment must have shape 2 -> 1"));
+        }
+        validate_term(&j, name)?;
+        let application = interpret(syntax, &definition.application, name)?;
+        let public = projection(&application, definition)?;
+        let body = interpret(syntax, &definition.body, name)?;
+        let n = application.sources.len();
+        if body.sources.len() != n || body.targets.len() != 1 {
+            return Err(error(
+                name,
+                "application and body must both have shape n -> 1 with the same n",
+            ));
+        }
+        validate_term(&body, name)?;
+
+        let hidden: Vec<_> = (0..n).filter(|i| !public.contains(i)).collect();
+        let (bare, annotation) = admissible_reachability(definition, n, hidden.len())?;
+        // Original bare inputs, then fresh auxiliary inputs, then original
+        // compound inputs. Only the auxiliary copies are unconditionally bare.
+        let context = n + hidden.len();
+        let first: Vec<_> = (0..n)
+            .map(|i| if i < bare { i } else { i + hidden.len() })
+            .collect();
+        let mut second = first.clone();
+        for (i, &input) in hidden.iter().enumerate() {
+            second[input] = bare + i;
+        }
+        let premise = pair(context, &first, &second, &body, &body, &j);
+        let conclusion = pair(context, &first, &first, &application, &body, &j);
+        let rule: Operation = format!("df-{name}")
+            .parse()
+            .expect("prefixed operation name");
+        if arrows.contains_key(&rule) {
+            return Err(error(
+                name,
+                format!("generated rule {rule} already declared"),
+            ));
+        }
+        let mut annotations: Vec<_> = definition
+            .annotations
+            .iter()
+            .filter(|(kind, _)| *kind != op("dv"))
+            .cloned()
+            .collect();
+        let ar = annotation.map(|(expression, term)| {
+            annotations.push((op("dv"), expression));
+            term
+        });
+        arrows.insert(
+            rule.clone(),
+            TheoryArrow {
+                raw: RawTheoryArrow {
+                    name: rule.clone(),
+                    annotations,
+                    type_maps: (render_term(&premise), render_term(&conclusion)),
+                    definition: None,
+                },
+                name: rule,
+                type_maps: (premise, conclusion),
+                ar,
+                definition: None,
+            },
+        );
+    }
+    Ok(())
+}
+
+/// Lift the user's permissions and intersect with auxiliary-variable freshness.
+/// In B + H' + C order, this keeps the original rows and adds zero rows for H'.
+fn admissible_reachability(
+    definition: &RawSyntacticDefinition,
+    context: usize,
+    hidden: usize,
+) -> Result<(usize, Option<(Hexpr, FinRelTerm)>), SyntacticDefinitionError> {
+    let mut annotations = definition
+        .annotations
+        .iter()
+        .filter(|(kind, _)| *kind == op("dv"));
+    let annotation = annotations.next();
+    if annotations.next().is_some() {
+        return Err(error(&definition.name, "more than one `dv` annotation"));
+    }
+    let user = if let Some((_, expression)) = annotation {
+        let term = try_interpret(&FinRelSignature, expression)
+            .map_err(|e| error(&definition.name, e.to_string()))?
+            .map_nodes(|_| ());
+        if term.sources.len() + term.targets.len() != context {
+            return Err(error(
+                &definition.name,
+                "DV annotation's arity plus coarity must equal the original context size",
+            ));
+        }
+        FiniteRelation::from_term(&term).map_err(|e| error(&definition.name, e.to_string()))?
+    } else {
+        if hidden == 0 {
+            return Ok((0, None));
+        }
+        FiniteRelation::empty(0, context)
+    };
+    let mut combined = FiniteRelation::empty(user.source() + hidden, user.target());
+    for (i, row) in user.rows().iter().enumerate() {
+        for (j, &allowed) in row.iter().enumerate() {
+            if allowed {
+                combined.insert(i, j);
+            }
+        }
+    }
+    let expression = relation_hexpr(&combined);
+    let term = try_interpret(&FinRelSignature, &expression)
+        .expect("generated FinRel expression")
+        .map_nodes(|_| ());
+    Ok((user.source(), Some((expression, term))))
+}
+
+/// Express each relation column as a merge of its permitted source wires.
+fn relation_hexpr(relation: &FiniteRelation) -> Hexpr {
+    let variables = variables(relation.source());
+    let mut parts = vec![Hexpr::Frobenius {
+        sources: variables.clone(),
+        targets: Vec::new(),
+    }];
+    for j in 0..relation.target() {
+        let inputs: Vec<_> = (0..relation.source())
+            .filter(|&i| relation.contains(i, j))
+            .map(|i| variables[i].clone())
+            .collect();
+        parts.push(Hexpr::Composition(vec![
+            Hexpr::Frobenius {
+                sources: Vec::new(),
+                targets: inputs.clone(),
+            },
+            merge(inputs.len()),
+        ]));
+    }
+    Hexpr::Tensor(parts)
+}
+
+fn merge(n: usize) -> Hexpr {
+    match n {
+        0 => op("sel"),
+        1 => Hexpr::Hole,
+        _ => Hexpr::Composition(vec![
+            Hexpr::Tensor(vec![merge(n / 2), merge(n - n / 2)]),
+            op("sup"),
+        ]),
+    }
+}
+
+fn interpret(
+    syntax: &Theory,
+    expression: &Hexpr,
+    name: &Operation,
+) -> Result<Term, SyntacticDefinitionError> {
+    let mut term = try_interpret(&syntax.local_signature(), expression)
+        .map_err(|e| error(name, e.to_string()))?
+        .map_nodes(|_| ());
+    term.quotient()
+        .map_err(|_| error(name, "invalid graph quotient"))?;
+    Ok(term)
+}
+
+/// Read argument positions from graph incidence, independently of bracket names.
+fn projection(
+    application: &Term,
+    definition: &RawSyntacticDefinition,
+) -> Result<Vec<usize>, SyntacticDefinitionError> {
+    let invalid = || {
+        error(
+            &definition.name,
+            "application must be a projection selecting distinct context inputs, followed by the declared symbol",
+        )
+    };
+    if application.hypergraph.edges != [definition.name.clone()]
+        || application.targets.len() != 1
+        || application.hypergraph.nodes.len() != application.sources.len() + 1
+    {
+        return Err(invalid());
+    }
+    let edge = &application.hypergraph.adjacency[0];
+    if edge.sources.len() != definition.arity
+        || edge.targets != application.targets
+        || application.sources.contains(&application.targets[0])
+    {
+        return Err(invalid());
+    }
+    let distinct: BTreeSet<_> = application.sources.iter().map(|node| node.0).collect();
+    if distinct.len() != application.sources.len() {
+        return Err(invalid());
+    }
+    let public: Vec<_> = edge
+        .sources
+        .iter()
+        .map(|node| {
+            application
+                .sources
+                .iter()
+                .position(|input| input == node)
+                .ok_or_else(invalid)
+        })
+        .collect::<Result<_, _>>()?;
+    if public.iter().collect::<BTreeSet<_>>().len() != public.len() {
+        return Err(invalid());
+    }
+    Ok(public)
+}
+
+/// Terms may share outputs, but every node has exactly one origin and no cycles.
+fn validate_term(term: &Term, name: &Operation) -> Result<(), SyntacticDefinitionError> {
+    let mut origins = vec![0usize; term.hypergraph.nodes.len()];
+    for node in term.sources.iter().chain(
+        term.hypergraph
+            .adjacency
+            .iter()
+            .flat_map(|edge| &edge.targets),
+    ) {
+        origins[node.0] += 1;
+    }
+    if origins.iter().any(|&count| count != 1) || !term.clone().to_strict().is_acyclic() {
+        return Err(error(
+            name,
+            "body and judgment must be acyclic term graphs: each node originates at one input or constructor output",
+        ));
+    }
+    Ok(())
+}
+
+/// Wire two graphs into the same context without conflating their internal nodes.
+fn pair(
+    context: usize,
+    left_inputs: &[usize],
+    right_inputs: &[usize],
+    left: &Term,
+    right: &Term,
+    judgment: &Term,
+) -> Term {
+    let mut wiring = Term::identity(vec![(); context]);
+    wiring.targets = left_inputs
+        .iter()
+        .chain(right_inputs)
+        .map(|&i| NodeId(i))
+        .collect();
+    // Compose interpreted graphs, never raw hexprs: bracket names are scoped to
+    // an entire hexpr, so textual copies would identify their hidden nodes.
+    let mut graph = wiring
+        .lax_compose(&left.tensor(right))
+        .unwrap()
+        .lax_compose(judgment)
+        .unwrap();
+    graph.quotient().expect("composition of valid term graphs");
+    graph
+}
+
+/// Render graph incidence for diagnostics; names are only local node indices.
+fn render_term(term: &Term) -> Hexpr {
+    let variables = variables(term.hypergraph.nodes.len());
+    let wire = |sources: &[NodeId], targets: &[NodeId]| Hexpr::Frobenius {
+        sources: sources.iter().map(|n| variables[n.0].clone()).collect(),
+        targets: targets.iter().map(|n| variables[n.0].clone()).collect(),
+    };
+    let mut parts = vec![wire(&term.sources, &[])];
+    for (op, edge) in term.hypergraph.edges.iter().zip(&term.hypergraph.adjacency) {
+        parts.push(Hexpr::Composition(vec![
+            wire(&[], &edge.sources),
+            Hexpr::Operation(op.clone()),
+            wire(&edge.targets, &[]),
+        ]));
+    }
+    parts.push(wire(&[], &term.targets));
+    Hexpr::Tensor(parts)
+}
+
+fn variables(count: usize) -> Vec<LVar> {
+    (0..count)
+        .map(|i| format!("v{i}").parse().expect("positional wiring label"))
+        .collect()
+}
+
+fn op(name: &str) -> Hexpr {
+    Hexpr::Operation(name.parse().expect("operation name"))
+}
+
+/// Include both ordinary syntax definitions and macro bodies in the dependency DAG.
+/// The trusted judgment may not depend on any symbol introduced by these macros.
+pub(super) fn validate_dependencies(
+    theories: &TheorySet,
+    definitions: &Definitions,
+    judgment: Option<&Hexpr>,
+) -> Result<(), SyntacticDefinitionError> {
+    let mut by_syntax: BTreeMap<&TheoryId, Vec<&RawSyntacticDefinition>> = BTreeMap::new();
+    for (proof, declarations) in definitions {
+        let Theory::Theory { syntax, .. } = &theories.theories[&TheoryId(proof.clone())] else {
+            unreachable!()
+        };
+        by_syntax.entry(syntax).or_default().extend(declarations);
+    }
+    for (syntax_id, declarations) in by_syntax {
+        let syntax = &theories.theories[syntax_id];
+        let Theory::Theory { arrows, .. } = syntax else {
+            unreachable!()
+        };
+        let mut dependencies: BTreeMap<_, BTreeSet<_>> = arrows
+            .iter()
+            .map(|(name, arrow)| {
+                (
+                    name.clone(),
+                    arrow
+                        .definition
+                        .iter()
+                        .flat_map(|body| body.hypergraph.edges.iter().cloned())
+                        .collect(),
+                )
+            })
+            .collect();
+        let defined: BTreeSet<_> = declarations.iter().map(|d| d.name.clone()).collect();
+        for declaration in &declarations {
+            dependencies.insert(
+                declaration.name.clone(),
+                interpret(syntax, &declaration.body, &declaration.name)?
+                    .hypergraph
+                    .edges
+                    .into_iter()
+                    .collect(),
+            );
+        }
+        let j = interpret(
+            syntax,
+            judgment.expect("authorized definitions"),
+            &declarations[0].name,
+        )?;
+        let mut pending = j.hypergraph.edges;
+        let mut seen = BTreeSet::new();
+        while let Some(op) = pending.pop() {
+            if !seen.insert(op.clone()) {
+                continue;
+            }
+            if defined.contains(&op) {
+                return Err(error(
+                    &op,
+                    "authorized judgment depends on a newly defined symbol",
+                ));
+            }
+            if let Some(next) = dependencies.get(&op) {
+                pending.extend(next.iter().cloned());
+            }
+        }
+        // Kahn's algorithm also catches cycles through an ordinary syntax def.
+        let mut reverse: BTreeMap<Operation, Vec<Operation>> = BTreeMap::new();
+        let mut counts = BTreeMap::new();
+        for (name, deps) in &dependencies {
+            counts.insert(name.clone(), deps.len());
+            for dep in deps {
+                reverse.entry(dep.clone()).or_default().push(name.clone());
+            }
+        }
+        let mut ready: Vec<_> = counts
+            .iter()
+            .filter(|(_, n)| **n == 0)
+            .map(|(name, _)| name.clone())
+            .collect();
+        while let Some(op) = ready.pop() {
+            if let Some(users) = reverse.get(&op) {
+                for user in users {
+                    let count = counts.get_mut(user).expect("known dependent");
+                    *count -= 1;
+                    if *count == 0 {
+                        ready.push(user.clone());
+                    }
+                }
+            }
+        }
+        if let Some((name, _)) = counts.iter().find(|(_, n)| **n != 0) {
+            return Err(error(name, "cyclic syntax-definition dependency"));
+        }
+    }
+    Ok(())
+}

@@ -25,6 +25,7 @@ fn check_definition(theory: &Theory, name: &str) -> Result<(), Error> {
         declaration.type_maps.0.clone(),
         declaration.type_maps.1.clone(),
         &mut declaration.definition.clone().unwrap(),
+        None,
     )
     .map(|_| ())
 }

@@ -41,6 +41,7 @@ fn typed_wire_identity_checks() -> Result<(), Box<dyn std::error::Error>> {
         proof.type_maps.0.clone(),
         proof.type_maps.1.clone(),
         &mut definition,
+        None,
     );
     assert!(
         result.is_ok(),
@@ -80,6 +81,7 @@ fn self_typed_generator_checks() -> Result<(), Box<dyn std::error::Error>> {
         proof.type_maps.0.clone(),
         proof.type_maps.1.clone(),
         &mut definition,
+        None,
     )?;
     assert!(result.proof_classes().is_injective());
 
@@ -119,6 +121,7 @@ fn projected_output_generator_checks_its_own_type() -> Result<(), Box<dyn std::e
         proof.type_maps.0.clone(),
         proof.type_maps.1.clone(),
         &mut definition,
+        None,
     );
     assert!(
         result.is_ok(),
@@ -149,6 +152,7 @@ fn later_projected_output_recovers_every_argument() -> Result<(), Box<dyn std::e
         proof.type_maps.0.clone(),
         proof.type_maps.1.clone(),
         &mut proof.definition.clone().unwrap(),
+        None,
     )?;
     assert_identity_substitution(&result);
     Ok(())
@@ -191,6 +195,7 @@ fn projected_output_merges_preserve_rejection_checks() -> Result<(), Box<dyn std
             proof.type_maps.0.clone(),
             proof.type_maps.1.clone(),
             &mut proof.definition.clone().unwrap(),
+            None,
         )
         .expect_err(name);
         assert!(
@@ -228,6 +233,7 @@ fn zero_output_syntax_preserves_distinct_boundary_inputs() -> Result<(), Box<dyn
         proof.type_maps.0.clone(),
         proof.type_maps.1.clone(),
         &mut proof.definition.clone().unwrap(),
+        None,
     )?;
     Ok(())
 }

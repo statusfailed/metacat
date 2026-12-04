@@ -37,6 +37,8 @@ impl CheckResult {
 
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("Syntactic definitions require the same authorization hexpr used during loading")]
+    DefinitionAuthorization,
     #[error("Type maps had invalid arity/coarity")]
     InvalidTypeMaps,
     #[error("Unable to quotient graph {0:?}")]
@@ -75,6 +77,8 @@ impl From<SaturationError> for Error {
 /// The proof graph must be monogamous and acyclic. This restriction does not
 /// apply to its syntax/type maps, which may share nodes.
 /// Transitively referenced definitions must also have acyclic dependencies.
+/// `allow_defs` must match the judgment used to load any syntactic definitions.
+/// As with other rules, their DV conditions are enforced by `dv_check`.
 ///
 /// [`CheckResult::proof_classes`] transports wire saturation back to the nodes
 /// of `arrow`, allowing callers to enforce application-specific restrictions
@@ -84,7 +88,16 @@ pub fn check(
     source: Term,
     target: Term,
     arrow: &mut Term,
+    allow_defs: Option<&hexpr::Hexpr>,
 ) -> Result<CheckResult, Error> {
+    if let Theory::Theory {
+        definition_judgment: Some(judgment),
+        ..
+    } = theory
+        && allow_defs != Some(judgment)
+    {
+        return Err(Error::DefinitionAuthorization);
+    }
     arrow.quotient().map_err(Error::InvalidQuotient)?;
     validate_proof_shapes(theory, arrow)?;
     validate_proof_structure(arrow)?;

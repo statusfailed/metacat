@@ -13,6 +13,7 @@ use super::ast::{ExtensionsError, ParseRawError, RawTheoryArrow, RawTheorySet};
 use super::graph::{GraphError, syntax_dependency_graph, topological_order};
 use super::model::{SignatureError, Term, Theory, TheoryArrow, TheoryId, TheorySet};
 use super::nat::{NAT_THEORY_NAME, NatKey, NatObj};
+use super::syntactic_definitions::{self, SyntacticDefinitionError};
 use crate::finrel::{FinRelSignature, FinRelSignatureError, FinRelTerm};
 use hexpr::{Hexpr, Operation, Signature, try_interpret};
 use open_hypergraphs::category::Arrow;
@@ -22,6 +23,8 @@ use std::path::PathBuf;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoadError {
+    #[error(transparent)]
+    SyntacticDefinition(#[from] SyntacticDefinitionError),
     #[error(transparent)]
     ParseRaw(#[from] ParseRawError),
     #[error(transparent)]
@@ -70,7 +73,35 @@ impl TheorySet {
     /// This is the entrypoint to use after running any source-to-source or raw
     /// AST elaboration passes.
     pub fn from_raw(raw: RawTheorySet) -> Result<Self, LoadError> {
-        resolve_raw_theory_set(raw)
+        Self::from_raw_with_definitions(raw, None)
+    }
+
+    /// Resolve declarations, authorizing `!definition` with a judgment `2 -> 1`.
+    /// Pass the same hexpr to `check` or `dv_check` when checking these theories.
+    pub fn from_raw_with_definitions(
+        raw: RawTheorySet,
+        allow_defs: Option<&Hexpr>,
+    ) -> Result<Self, LoadError> {
+        resolve_raw_theory_set(raw, allow_defs)
+    }
+
+    /// Parse and resolve text with an optional authorization for `!definition`.
+    pub fn from_text_with_definitions(
+        text: &str,
+        allow_defs: Option<&Hexpr>,
+    ) -> Result<Self, LoadError> {
+        Self::from_raw_with_definitions(RawTheorySet::from_text(text)?, allow_defs)
+    }
+
+    /// Merge files before elaborating their syntactic definitions and resolving types.
+    pub fn from_files_with_definitions<I>(
+        paths: I,
+        allow_defs: Option<&Hexpr>,
+    ) -> Result<Self, LoadError>
+    where
+        I: IntoIterator<Item = PathBuf>,
+    {
+        Self::from_raw_with_definitions(RawTheorySet::from_files(paths)?, allow_defs)
     }
 
     pub fn from_text(text: &str) -> Result<Self, LoadError> {
@@ -108,8 +139,12 @@ impl TheorySet {
     }
 }
 
-fn resolve_raw_theory_set(raw: RawTheorySet) -> Result<TheorySet, LoadError> {
+fn resolve_raw_theory_set(
+    raw: RawTheorySet,
+    allow_defs: Option<&Hexpr>,
+) -> Result<TheorySet, LoadError> {
     let mut raw = raw.with_extensions()?;
+    let syntactic_definitions = syntactic_definitions::declare_symbols(&mut raw, allow_defs)?;
 
     let syntax_bases = syntax_dependency_graph(&raw)?;
     let order = topological_order(&syntax_bases)?;
@@ -160,7 +195,25 @@ fn resolve_raw_theory_set(raw: RawTheorySet) -> Result<TheorySet, LoadError> {
             );
         }
 
-        let mut theory = Theory::Theory { syntax, arrows };
+        let definition_judgment = if let Some(definitions) = syntactic_definitions.get(&theory_id.0)
+        {
+            let judgment = allow_defs.expect("syntactic definitions require authorization");
+            syntactic_definitions::elaborate_rules(
+                &mut arrows,
+                &theories[&syntax],
+                definitions,
+                judgment,
+            )?;
+            Some(judgment.clone())
+        } else {
+            None
+        };
+
+        let mut theory = Theory::Theory {
+            syntax,
+            arrows,
+            definition_judgment,
+        };
 
         for name in definitions {
             let raw_arrow = &theory.get_arrow(&name).expect("missing local arrow").raw;
@@ -184,7 +237,9 @@ fn resolve_raw_theory_set(raw: RawTheorySet) -> Result<TheorySet, LoadError> {
         theories.insert(theory_id, theory);
     }
 
-    Ok(TheorySet { theories })
+    let result = TheorySet { theories };
+    syntactic_definitions::validate_dependencies(&result, &syntactic_definitions, allow_defs)?;
+    Ok(result)
 }
 
 fn interpret_admissible_reachability(
@@ -394,10 +449,10 @@ mod tests {
 
         assert!(matches!(nat, Theory::Nat));
         assert!(
-            matches!(syntax, Theory::Theory { syntax: id, arrows } if *id == nat_id && arrows.len() == 3)
+            matches!(syntax, Theory::Theory { syntax: id, arrows, .. } if *id == nat_id && arrows.len() == 3)
         );
         assert!(
-            matches!(proof, Theory::Theory { syntax: id, arrows } if *id == syntax_id && arrows.len() == 3)
+            matches!(proof, Theory::Theory { syntax: id, arrows, .. } if *id == syntax_id && arrows.len() == 3)
         );
         assert!(
             matches!(proof, Theory::Theory { arrows, .. } if arrows.values().any(|arrow| arrow.definition.is_some()))
@@ -530,7 +585,7 @@ mod tests {
         let proof_id = TheoryId("fol.proof".parse()?);
         assert!(matches!(
             file.theories.get(&proof_id),
-            Some(Theory::Theory { syntax, arrows }) if *syntax == syntax_id && arrows.len() == 1
+            Some(Theory::Theory { syntax, arrows, .. }) if *syntax == syntax_id && arrows.len() == 1
         ));
         Ok(())
     }

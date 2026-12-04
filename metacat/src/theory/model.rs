@@ -37,6 +37,9 @@ pub enum Theory {
     Theory {
         syntax: TheoryId,
         arrows: BTreeMap<Operation, TheoryArrow>,
+        /// Authorization used to elaborate this theory's syntactic definitions.
+        /// Checking requires the same hexpr, supplied independently by the caller.
+        definition_judgment: Option<Hexpr>,
     },
 }
 

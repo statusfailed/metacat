@@ -22,6 +22,7 @@ fn check_definition(theory: &Theory, name: &str) -> Result<(), DvError> {
         declaration.type_maps.1.clone(),
         declaration.ar.as_ref(),
         &mut proof,
+        None,
     )
     .map(|_| ())
 }
@@ -52,6 +53,7 @@ fn rejects(base: &str, name: &str, fixture: &str, theory_name: &str) {
             declaration.type_maps.0.clone(),
             declaration.type_maps.1.clone(),
             &mut proof,
+            None,
         )
         .unwrap_or_else(|error| panic!("{name}: fixture must reach DV checking: {error}"));
     }

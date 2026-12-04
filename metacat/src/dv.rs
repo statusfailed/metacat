@@ -88,14 +88,17 @@ pub enum DvError {
 /// `ar` is the proposed type's admissible reachability `B_M → C_M`. The first
 /// `|B_M|` boundary metavariables are bare variables; the remaining `|C_M|` are
 /// formulae. `None` is shorthand for the default block matrix described above.
+/// `allow_defs` authorizes syntactic definitions, as in [`check::check`]. Their
+/// generated freshness conditions are checked here along with other DV conditions.
 pub fn dv_check(
     theory: &Theory,
     source: Term,
     target: Term,
     ar: Option<&FinRelTerm>,
     arrow: &mut Term,
+    allow_defs: Option<&hexpr::Hexpr>,
 ) -> Result<CheckResult, DvError> {
-    let result = check::check(theory, source, target, arrow)?;
+    let result = check::check(theory, source, target, arrow, allow_defs)?;
     let boundary_ar = interpret_ar(ar, result.phi.sources.len(), DvLocation::Boundary)?;
     let boundary: Vec<usize> = result
         .phi

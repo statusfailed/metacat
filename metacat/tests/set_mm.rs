@@ -29,6 +29,7 @@ fn check_definition(theory: &Theory, name: &str) -> Result<CheckResult, DvError>
         arrow.type_maps.1.clone(),
         arrow.ar.as_ref(),
         &mut proof,
+        None,
     )
 }
 
@@ -107,6 +108,7 @@ fn foundational_axioms_are_present_without_assuming_theorems() {
             arrow.type_maps.1.clone(),
             arrow.ar.as_ref(),
             &mut proof,
+            None,
         )
         .unwrap_or_else(|error| panic!("{name}: {error}"));
     }

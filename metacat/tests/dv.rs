@@ -26,14 +26,21 @@ fn check_definition(theory: &Theory, name: &str) -> Result<CheckResult, DvError>
     let declaration = theory.get_arrow(&name.parse().unwrap()).unwrap();
     let mut definition = declaration.definition.clone().unwrap();
     let (source, target) = declaration.type_maps.clone();
-    check(theory, source.clone(), target.clone(), &mut definition)
-        .expect("fixture must pass ordinary checking");
+    check(
+        theory,
+        source.clone(),
+        target.clone(),
+        &mut definition,
+        None,
+    )
+    .expect("fixture must pass ordinary checking");
     dv_check(
         theory,
         source,
         target,
         declaration.ar.as_ref(),
         &mut definition,
+        None,
     )
 }
 
@@ -63,6 +70,7 @@ fn bad_ax_5_requires_the_missing_boundary_declaration() {
         declaration.type_maps.1.clone(),
         axiom.ar.as_ref(),
         &mut definition,
+        None,
     )
     .unwrap();
 }
@@ -251,6 +259,7 @@ fn ordinary_checking_errors_are_preserved() {
             declaration.type_maps.1.clone(),
             None,
             &mut definition,
+            None,
         ),
         Err(DvError::Check(_))
     ));

@@ -37,6 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             arrow.type_maps.1.clone(),
             arrow.ar.as_ref(),
             &mut proof,
+            None,
         ) {
             Ok(result) => writeln!(output, "OK\t{name}\t{}", result.saturation.target)?,
             Err(error) => {
