@@ -119,8 +119,11 @@ to express the idea of a (congruent) definition.
 
 For this reason, the syntactic definition elaboration consists of two parts:
 
-- The checker accepts an optional flag, `--allow-defs <constructor-name>`
-- Untrusted code makes definitions of the form <symbol-name> <constructor-name> <body>
+- The checker accepts an optional flag, `--allow-defs <hexpr>`
+- Untrusted code supplies a symbol declaration, its application, and its body.
+
+The hexpr must interpret as a `2 -> 1` map in the syntax category, taking the
+symbol application and body to the complete judgment, including any provability marker.
 
 To illustrate this, we'll use the `df-nonempty` example from above, because it
 has a 'hidden variable' `x`.
@@ -138,18 +141,21 @@ How do we get there? First, the "macro" in trusted code specifies:
 - The *body* as an `n -> 1` map
 - The *symbol constructor* as an `n -> 1` map
 
-Then (untrusted) user code can declare a definition:
+Then (untrusted) user code can declare a definition in the form of both "sides"
+of the implication.
+Note that the left hand side (the symbol) MUST be of the form `projection ; symbol-name`.
 
     (!definition
         (nonempty : 1 -> 1)         # symbol, arity and coarity (coarity must always be 1)
-        ([x A . x A] {[.x] ∈ } ∃)   # Body: (∃ x . x ∈ A)
         ([x A . A] nonempty)        # symbol constructor from body context
+        ([x A . x A] {[.x] ∈ } ∃)   # Body: (∃ x . x ∈ A)
     )
 
-Internally, when checking is run with `--allow-defs`, every `!definition` is then unpacked into
-a new symbol (arr) in the syntax category, plus the 
+Internally, when checking is run with `--allow-defs`, every `!definition` is
+then unpacked into a new symbol (arr) in the syntax category, plus the axiom
+using the authorized map to relate the symbol application to its body.
 
-So for example to check set.mm, we use `--allow-defs ↔`.
+For example, we use `--allow-defs '(↔ |-)'`, supplying the composite `↔ ; |-` directly.
 
 Lastly, note that in order for a definition to be well-founded, we must
 completely disallow recursion.
