@@ -137,6 +137,12 @@ from the same metavariable context. The symbol application MUST have the form
 `projection ; symbol-name`, selecting distinct context inputs as arguments.
 For `and`, this projection is the identity: both inputs are public arguments.
 
+Like `arr` and `def`, `!definition` accepts optional annotation pairs after the
+symbol declaration and before the application and body. In particular,
+`(dv <hexpr>)` specifies admissible reachability on their shared metavariable
+context. Omitting it adds no user-specified DV restrictions. The justification
+construction still imposes its mandatory freshness conditions, described below.
+
 For example, we use `--allow-defs '(↔ |-)'`, supplying the composite `↔ ; |-` directly.
 The elaborator introduces `and` in the syntax category and provides the
 definition theorem above. Its justification is reflexivity; the next section
@@ -154,6 +160,7 @@ name for the existential binder. The proposed declaration is:
 
     (!definition
         (nonempty : 1 -> 1)
+        (dv (del sel))             # x is bare and disjoint from A
         ([x A . A] nonempty)        # only A is a public argument
         ([x A . x A] {[.x] ∈ } ∃)   # body: ∃x. x ∈ A
     )
@@ -176,7 +183,9 @@ This is a bound-variable-renaming theorem, with DV conditions `x # y`,
 `x # A`, and `y # A`. Its proof does not use `nonempty`.
 
 The elaborator introduces the syntax generator `nonempty : 1 -> 1` together
-with a *conditional* proof rule, using the same DV conditions:
+with a *conditional* proof rule. Its DV conditions come from lifting the
+declaration's annotation to the two-copy context and adding the justification's
+mandatory freshness conditions, as described below:
 
     df-nonempty : |- ((∃x. x ∈ A) ↔ (∃y. y ∈ A))
                    -> |- (nonempty(A) ↔ ∃x. x ∈ A)
@@ -206,9 +215,45 @@ For `bad`, it demands a proof of `|- (x ∈ A ↔ y ∈ A)`.
 For `and`, there are no hidden inputs, so both copies have the same arguments
 and the justification is biconditional reflexivity.
 
+## DV Annotations
+
+The annotation describes the original context, before copying hidden inputs.
+As on `arr` and `def`, a FinRel hexpr `ar : B -> C` partitions that context as
+`B + C`: bare variables first, compound metavariables second. Its expanded
+permission matrix is `(id_B, ar; 0, 1_C)`.
+
+Lift the declaration's conditions to both body copies, sharing public inputs.
+Separately, the auxiliary variables introduced for the justification must be
+bare, mutually disjoint, and disjoint from the original context. These
+freshness conditions are mandatory; the optional annotation cannot weaken them.
+
+The generated rule must satisfy both sets of conditions: take their union as
+DV requirements. Equivalently, intersect their expanded permission relations,
+after transporting them to the same context and aligning the bare/compound
+partition. This is not a union of the FinRel matrices. Order the resulting
+context as `B' + C'`, with permission matrix `(id_B', ar'; 0, 1_C')`.
+
+For `nonempty`, `(dv (del sel))` is the empty relation `1 -> 1`, with context
+`[x A]`, requiring `x # A`. Lifting also requires `y # A`; freshness additionally
+requires `y # x`. The generated context is `[x y A]`, with empty relation
+`2 -> 1`, expressible as `(dv ({del del} sel))`. Thus the rule requires all
+three conditions: `x # y`, `x # A`, and `y # A`.
+
+Omitting the annotation removes only the user-specified contribution. It does
+not remove the auxiliary variables' bareness or freshness requirements, and
+does not permit identifying the two hidden copies to discharge the premise
+by reflexivity.
+
+These conditions belong to the whole generated rule, not just its hypothesis.
+A proof discharging the premise must respect them. Any further DV assumptions
+needed by that proof must also be checked and cannot silently be dropped from
+the resulting theorem; conditions involving internal variables are checked
+inside the proof.
+
 The user supplies the justification proof in the existing theory, without
-using the new definition. The exact DV annotation policy and the general
-conservativity conditions on the authorized judgment map remain to be specified.
+using the new definition. The general conservativity conditions on the
+authorized judgment map and admissible definition annotations remain to be
+specified; an optional DV annotation alone does not establish conservativity.
 
 Finally, in order for definitions to be well-founded, we must
 completely disallow recursion.
