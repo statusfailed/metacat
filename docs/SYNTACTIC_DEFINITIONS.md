@@ -118,11 +118,13 @@ to express the idea of a (congruent) definition.
 
 For this reason, the syntactic definition elaboration consists of two parts:
 
-- The checker accepts an optional flag, `--allow-defs <hexpr>`
+- The checker accepts an optional flag,
+  `--allow-defs <judgment-hexpr> [<formation-hexpr>]`.
 - Untrusted code supplies a symbol declaration, its application, and its body.
 
-The hexpr must interpret as a `2 -> 1` map in the syntax category, taking the
+The judgment hexpr must interpret as a `2 -> 1` map in the syntax category, taking the
 symbol application and body to the complete judgment, including any provability marker.
+The optional second hexpr is a `1 -> 1` formation judgment, described below.
 
 For example, untrusted code can declare `and` as follows:
 
@@ -259,9 +261,66 @@ Finally, in order for definitions to be well-founded, we must
 completely disallow recursion.
 This amounts to a *cycle check* in definitions.
 
+## Formation Judgments
+
+In the Metamath port, well-formedness is an explicit proof judgment. A defining
+equivalence does not itself provide `wff` of the new symbol application, which
+other proof rules may require. Previously each constructor had a separate
+trusted formation rule, such as:
+
+    wa : wff(φ) ⊗ wff(ψ) -> wff(and(φ, ψ))
+
+Instead, allow the trusted definition configuration to pair its judgment
+`J : 2 -> 1` with an optional formation judgment `W : 1 -> 1`. Both are hexprs
+in the syntax category. For example, the proposed CLI accepts:
+
+    --allow-defs '(iff |-)' 'wff'
+
+For class definitions the corresponding pair is `'(= |-)'` and `'class'`.
+Multiple authorized pairs may be supplied; a declaration selects an authorized
+pair, with selection implicit when only one is available. Untrusted code
+cannot independently choose the formation judgment. Without `W`, no formation
+rule is generated. The library API should accept the same paired configuration
+for loading and checking.
+
+For definitions without hidden inputs, generate a rule named `wf-<symbol>`:
+
+    wf-and : wff(¬(φ → ¬ψ)) -> wff(and(φ, ψ))
+
+The user proves formation of the body using existing rules, then composes with
+`wf-and` to recover `wa` as a derived theorem. Expanding `and` makes this
+generated rule an identity. The macro does not infer argument sorts or prove
+formation of the body itself.
+
+For hidden inputs, retain the defining rule's independence premise. Writing
+`body'` for the second body copy constructed above, generate:
+
+    wf-<symbol> : W(body) ⊗ J(body, body') -> W(application)
+
+For example:
+
+    wf-nonempty : wff(∃x. x ∈ A) ⊗ |- ((∃x. x ∈ A) ↔ (∃y. y ∈ A))
+                    -> wff(nonempty(A))
+
+Use the same two-copy context and combined DV conditions as `df-nonempty`.
+Thus both body formation and independence must be proved before obtaining
+formation of the symbol application.
+
+Introduce the symbol, defining rule, and optional formation rule together,
+after validating the declaration. Both rules must use the same validated
+application, projection, body, and DV policy; the user cannot supply separate
+endpoints for the formation rule. This generates a rule for this particular
+definition, rather than adding a general axiom transporting `wff` across every
+provable biconditional. The general conservativity obligation above still
+applies to the authorized judgment and formation pair.
+
 This is our design; nevertheless, some flaws remain- we cover these below.
 
 ## Using the Implementation
+
+The paired configuration and formation rules above are proposed additions.
+The current implementation accepts only the definition judgment hexpr and
+generates only the defining rule.
 
 The executable example is [`examples/syntactic-definitions.hex`](../examples/syntactic-definitions.hex).
 The current hexpr parser uses ASCII names, so it writes `iff` for `↔`:
