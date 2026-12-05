@@ -82,4 +82,4 @@ pub use graph::{
     topological_order, transitive_dependency_subset,
 };
 pub use load::LoadError;
-pub use model::{Term, Theory, TheoryArrow, TheoryId, TheorySet};
+pub use model::{DefinitionAuthorization, Term, Theory, TheoryArrow, TheoryId, TheorySet};

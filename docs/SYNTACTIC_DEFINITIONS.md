@@ -272,15 +272,17 @@ trusted formation rule, such as:
 
 Instead, allow the trusted definition configuration to pair its judgment
 `J : 2 -> 1` with an optional formation judgment `W : 1 -> 1`. Both are hexprs
-in the syntax category. For example, the proposed CLI accepts:
+in the syntax category. For example, the CLI accepts:
 
     --allow-defs '(iff |-)' 'wff'
 
 For class definitions the corresponding pair is `'(= |-)'` and `'class'`.
-Multiple authorized pairs may be supplied; a declaration selects an authorized
-pair, with selection implicit when only one is available. Untrusted code
+Repeat `--allow-defs` to authorize multiple pairs. A declaration selects one
+with an annotation such as `(judgment (iff |-))`, placed alongside `(dv ...)`.
+Selection is implicit when only one pair is available. Each judgment must have
+one authorized formation choice; conflicting choices are rejected. Untrusted code
 cannot independently choose the formation judgment. Without `W`, no formation
-rule is generated. The library API should accept the same paired configuration
+rule is generated. The library API accepts the same paired configuration
 for loading and checking.
 
 For definitions without hidden inputs, generate a rule named `wf-<symbol>`:
@@ -318,28 +320,43 @@ This is our design; nevertheless, some flaws remain- we cover these below.
 
 ## Using the Implementation
 
-The paired configuration and formation rules above are proposed additions.
-The current implementation accepts only the definition judgment hexpr and
-generates only the defining rule.
-
 The executable example is [`examples/syntactic-definitions.hex`](../examples/syntactic-definitions.hex).
 The current hexpr parser uses ASCII names, so it writes `iff` for `↔`:
 
-    cargo run -- check --allow-defs '(iff |-)' examples/syntactic-definitions.hex
+    cargo run -- check --allow-defs '(iff |-)' -- examples/syntactic-definitions.hex
+
+When omitting the optional formation hexpr, put `--` before file paths so they
+are not consumed as that argument. Both `check` and `arrow svg` accept the flag.
+[`examples/syntactic-definitions-formation.hex`](../examples/syntactic-definitions-formation.hex)
+derives formula and class formation, including hidden-variable justification:
+
+    cargo run -- check --allow-defs '(iff |-)' wff --allow-defs '(= |-)' class examples/syntactic-definitions-formation.hex
 
 Inside a proof theory, `!definition` introduces its symbol in that theory's
 syntax category and a conditional rule named `df-<symbol>` in the proof theory.
+With a formation wrapper it also introduces `wf-<symbol>` as described above.
 The numeric symbol profile currently requires a syntax category over `nat`.
 The user proves the final theorem by composing a justification with this rule;
 even definitions without hidden inputs require a justification, such as reflexivity.
 At top level, prefix the declaration with its proof theory:
-`(!definition proof (d : 1 -> 1) ...application... ...body...)`.
+`(!definition proof (d : 1 -> 1) ...annotations... ...application... ...body...)`.
 
-Library callers pass the authorization hexpr to
+Library callers construct the trusted pairs using `metacat::theory::DefinitionAuthorization`:
+
+```rust
+let allowed = [DefinitionAuthorization {
+    judgment: "(iff |-)".parse()?,
+    formation: Some("wff".parse()?), // None omits the formation rule.
+}];
+```
+
+Pass `Some(&allowed)` to
 `TheorySet::from_raw_with_definitions`, `from_text_with_definitions`, or
-`from_files_with_definitions`, and then as the final `Option<&Hexpr>` argument
-to `check` or `dv_check`. The checking argument must match the hexpr used during
-loading. Existing loaders default to no authorization. Use `dv_check` to enforce
+`from_files_with_definitions`, and as the final
+`Option<&[DefinitionAuthorization]>` argument to `check` or `dv_check`.
+Checking requires every pair used during loading, including its formation
+choice, matched by hexpr equality; ordering and unused pairs do not matter.
+Existing loaders default to no authorization. Use `dv_check` to enforce
 the generated freshness conditions; `check` performs ordinary checking only.
 
 # Nits

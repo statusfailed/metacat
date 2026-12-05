@@ -1,12 +1,14 @@
-//! Elaborate `!definition` into a syntax generator and a conditional proof rule.
+//! Elaborate `!definition` into a syntax generator and authorized proof rules.
 //!
 //! The application is validated as a projection followed by the new generator.
 //! Two copies of the body share public inputs and have separate hidden inputs;
 //! the authorized judgment turns them into the rule's justification premise.
+//! An optional formation wrapper also yields a rule from formation of the body
+//! to formation of the application, retaining the premise for hidden inputs.
 //! This module does not prove that premise or choose a logical equivalence.
 
 use super::ast::{RawSyntacticDefinition, RawTheoryArrow, RawTheorySet};
-use super::{Term, Theory, TheoryArrow, TheoryId, TheorySet};
+use super::{DefinitionAuthorization, Term, Theory, TheoryArrow, TheoryId, TheorySet};
 use crate::finrel::{FinRelSignature, FinRelTerm, FiniteRelation};
 use hexpr::{Hexpr, LVar, Operation, try_interpret};
 use open_hypergraphs::lax::NodeId;
@@ -28,10 +30,49 @@ fn error(name: &Operation, reason: impl Into<String>) -> SyntacticDefinitionErro
     }
 }
 
+/// Select a trusted pair by its judgment annotation; a unique pair is implicit.
+fn authorization<'a>(
+    definition: &RawSyntacticDefinition,
+    allowed: &'a [DefinitionAuthorization],
+) -> Result<&'a DefinitionAuthorization, SyntacticDefinitionError> {
+    let name = &definition.name;
+    if allowed.is_empty() {
+        return Err(error(
+            name,
+            "requires an authorized judgment hexpr (--allow-defs)",
+        ));
+    }
+    let mut selectors = definition
+        .annotations
+        .iter()
+        .filter(|(kind, _)| *kind == op("judgment"));
+    let selector = selectors.next().map(|(_, value)| value);
+    if selectors.next().is_some() {
+        return Err(error(name, "more than one `judgment` annotation"));
+    }
+    let mut candidates = allowed
+        .iter()
+        .filter(|pair| selector.is_none_or(|j| j == &pair.judgment));
+    let selected = candidates
+        .next()
+        .ok_or_else(|| error(name, "judgment is not authorized"))?;
+    if candidates.any(|pair| pair != selected) {
+        return Err(error(
+            name,
+            if selector.is_none() {
+                "multiple authorizations: select one with (judgment <hexpr>)"
+            } else {
+                "judgment has conflicting authorized formation wrappers"
+            },
+        ));
+    }
+    Ok(selected)
+}
+
 /// Register all syntax generators before interpreting any theory's type maps.
 pub(super) fn declare_symbols(
     raw: &mut RawTheorySet,
-    judgment: Option<&Hexpr>,
+    allowed: Option<&[DefinitionAuthorization]>,
 ) -> Result<Definitions, SyntacticDefinitionError> {
     let definitions: Definitions = raw
         .theories
@@ -48,12 +89,7 @@ pub(super) fn declare_symbols(
     for (theory, declarations) in &definitions {
         let syntax = raw.theories[theory].syntax_category.clone();
         for declaration in declarations {
-            if judgment.is_none() {
-                return Err(error(
-                    &declaration.name,
-                    "requires an authorized judgment hexpr (--allow-defs)",
-                ));
-            }
+            authorization(declaration, allowed.unwrap_or_default())?;
             let base = raw.theories.get_mut(&syntax).ok_or_else(|| {
                 error(
                     &declaration.name,
@@ -86,20 +122,34 @@ pub(super) fn declare_symbols(
     Ok(definitions)
 }
 
-/// Build conditional rules as ordinary type spans, retaining readable raw maps.
+/// Build both rules from the same validated graphs, context, and DV conditions.
 pub(super) fn elaborate_rules(
     arrows: &mut BTreeMap<Operation, TheoryArrow>,
     syntax: &Theory,
     definitions: &[RawSyntacticDefinition],
-    judgment: &Hexpr,
-) -> Result<(), SyntacticDefinitionError> {
+    allowed: &[DefinitionAuthorization],
+) -> Result<Vec<DefinitionAuthorization>, SyntacticDefinitionError> {
+    let mut used = Vec::new();
     for definition in definitions {
         let name = &definition.name;
-        let j = interpret(syntax, judgment, name)?;
+        let selected = authorization(definition, allowed)?;
+        let j = interpret(syntax, &selected.judgment, name)?;
         if j.sources.len() != 2 || j.targets.len() != 1 {
             return Err(error(name, "authorized judgment must have shape 2 -> 1"));
         }
         validate_term(&j, name)?;
+        let formation = selected
+            .formation
+            .as_ref()
+            .map(|expression| {
+                let w = interpret(syntax, expression, name)?;
+                if w.sources.len() != 1 || w.targets.len() != 1 {
+                    return Err(error(name, "authorized formation must have shape 1 -> 1"));
+                }
+                validate_term(&w, name)?;
+                Ok(w)
+            })
+            .transpose()?;
         let application = interpret(syntax, &definition.application, name)?;
         let public = projection(&application, definition)?;
         let body = interpret(syntax, &definition.body, name)?;
@@ -126,42 +176,67 @@ pub(super) fn elaborate_rules(
         }
         let premise = pair(context, &first, &second, &body, &body, &j);
         let conclusion = pair(context, &first, &first, &application, &body, &j);
-        let rule: Operation = format!("df-{name}")
-            .parse()
-            .expect("prefixed operation name");
-        if arrows.contains_key(&rule) {
-            return Err(error(
-                name,
-                format!("generated rule {rule} already declared"),
-            ));
+        let mut rules = vec![(format!("df-{name}"), (premise, conclusion))];
+        if let Some(w) = formation {
+            let target = in_context(context, &first, &application)
+                .lax_compose(&w)
+                .unwrap();
+            let source = if hidden.is_empty() {
+                in_context(context, &first, &body).lax_compose(&w).unwrap()
+            } else {
+                // The first body's output feeds both W and J; the auxiliary
+                // body feeds only J. Build this sharing in the graph itself.
+                let mut wiring = Term::identity(vec![(); 2]);
+                wiring.targets = vec![NodeId(0), NodeId(0), NodeId(1)];
+                let wrappers = wiring.lax_compose(&w.tensor(&j)).unwrap();
+                pair(context, &first, &second, &body, &body, &wrappers)
+            };
+            rules.push((format!("wf-{name}"), (source, target)));
+        }
+        // Reject all name collisions before installing either generated rule.
+        for (rule, _) in &rules {
+            if arrows.contains_key(&rule.parse::<Operation>().expect("prefixed operation name")) {
+                return Err(error(
+                    name,
+                    format!("generated rule {rule} already declared"),
+                ));
+            }
         }
         let mut annotations: Vec<_> = definition
             .annotations
             .iter()
-            .filter(|(kind, _)| *kind != op("dv"))
+            .filter(|(kind, _)| *kind != op("dv") && *kind != op("judgment"))
             .cloned()
             .collect();
         let ar = annotation.map(|(expression, term)| {
             annotations.push((op("dv"), expression));
             term
         });
-        arrows.insert(
-            rule.clone(),
-            TheoryArrow {
-                raw: RawTheoryArrow {
-                    name: rule.clone(),
-                    annotations,
-                    type_maps: (render_term(&premise), render_term(&conclusion)),
+        for (rule, (mut source, mut target)) in rules {
+            source.quotient().expect("generated type map");
+            target.quotient().expect("generated type map");
+            let rule: Operation = rule.parse().expect("prefixed operation name");
+            arrows.insert(
+                rule.clone(),
+                TheoryArrow {
+                    raw: RawTheoryArrow {
+                        name: rule.clone(),
+                        annotations: annotations.clone(),
+                        type_maps: (render_term(&source), render_term(&target)),
+                        definition: None,
+                    },
+                    name: rule,
+                    type_maps: (source, target),
+                    ar: ar.clone(),
                     definition: None,
                 },
-                name: rule,
-                type_maps: (premise, conclusion),
-                ar,
-                definition: None,
-            },
-        );
+            );
+        }
+        if !used.contains(selected) {
+            used.push(selected.clone());
+        }
     }
-    Ok(())
+    Ok(used)
 }
 
 /// Lift the user's permissions and intersect with auxiliary-variable freshness.
@@ -317,7 +392,7 @@ fn validate_term(term: &Term, name: &Operation) -> Result<(), SyntacticDefinitio
     if origins.iter().any(|&count| count != 1) || !term.clone().to_strict().is_acyclic() {
         return Err(error(
             name,
-            "body and judgment must be acyclic term graphs: each node originates at one input or constructor output",
+            "body, judgment and formation must be acyclic term graphs: each node originates at one input or constructor output",
         ));
     }
     Ok(())
@@ -332,21 +407,23 @@ fn pair(
     right: &Term,
     judgment: &Term,
 ) -> Term {
-    let mut wiring = Term::identity(vec![(); context]);
-    wiring.targets = left_inputs
-        .iter()
-        .chain(right_inputs)
-        .map(|&i| NodeId(i))
-        .collect();
     // Compose interpreted graphs, never raw hexprs: bracket names are scoped to
     // an entire hexpr, so textual copies would identify their hidden nodes.
-    let mut graph = wiring
-        .lax_compose(&left.tensor(right))
-        .unwrap()
+    let inputs: Vec<_> = left_inputs.iter().chain(right_inputs).copied().collect();
+    let mut graph = in_context(context, &inputs, &left.tensor(right))
         .lax_compose(judgment)
         .unwrap();
     graph.quotient().expect("composition of valid term graphs");
     graph
+}
+
+/// Embed a term's inputs at specified positions in the generated context.
+fn in_context(context: usize, inputs: &[usize], term: &Term) -> Term {
+    let mut wiring = Term::identity(vec![(); context]);
+    wiring.targets = inputs.iter().map(|&i| NodeId(i)).collect();
+    wiring
+        .lax_compose(term)
+        .expect("context wiring matches term inputs")
 }
 
 /// Render graph incidence for diagnostics; names are only local node indices.
@@ -379,11 +456,11 @@ fn op(name: &str) -> Hexpr {
 }
 
 /// Include both ordinary syntax definitions and macro bodies in the dependency DAG.
-/// The trusted judgment may not depend on any symbol introduced by these macros.
+/// Trusted judgments and formation wrappers may not depend on new macro symbols.
 pub(super) fn validate_dependencies(
     theories: &TheorySet,
     definitions: &Definitions,
-    judgment: Option<&Hexpr>,
+    allowed: Option<&[DefinitionAuthorization]>,
 ) -> Result<(), SyntacticDefinitionError> {
     let mut by_syntax: BTreeMap<&TheoryId, Vec<&RawSyntacticDefinition>> = BTreeMap::new();
     for (proof, declarations) in definitions {
@@ -421,12 +498,17 @@ pub(super) fn validate_dependencies(
                     .collect(),
             );
         }
-        let j = interpret(
-            syntax,
-            judgment.expect("authorized definitions"),
-            &declarations[0].name,
-        )?;
-        let mut pending = j.hypergraph.edges;
+        let mut pending = Vec::new();
+        for declaration in &declarations {
+            let selected = authorization(declaration, allowed.unwrap_or_default())?;
+            for wrapper in std::iter::once(&selected.judgment).chain(selected.formation.iter()) {
+                pending.extend(
+                    interpret(syntax, wrapper, &declaration.name)?
+                        .hypergraph
+                        .edges,
+                );
+            }
+        }
         let mut seen = BTreeSet::new();
         while let Some(op) = pending.pop() {
             if !seen.insert(op.clone()) {
@@ -435,7 +517,7 @@ pub(super) fn validate_dependencies(
             if defined.contains(&op) {
                 return Err(error(
                     &op,
-                    "authorized judgment depends on a newly defined symbol",
+                    "authorized judgment or formation depends on a newly defined symbol",
                 ));
             }
             if let Some(next) = dependencies.get(&op) {

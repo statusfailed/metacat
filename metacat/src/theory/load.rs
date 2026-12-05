@@ -11,7 +11,9 @@
 
 use super::ast::{ExtensionsError, ParseRawError, RawTheoryArrow, RawTheorySet};
 use super::graph::{GraphError, syntax_dependency_graph, topological_order};
-use super::model::{SignatureError, Term, Theory, TheoryArrow, TheoryId, TheorySet};
+use super::model::{
+    DefinitionAuthorization, SignatureError, Term, Theory, TheoryArrow, TheoryId, TheorySet,
+};
 use super::nat::{NAT_THEORY_NAME, NatKey, NatObj};
 use super::syntactic_definitions::{self, SyntacticDefinitionError};
 use crate::finrel::{FinRelSignature, FinRelSignatureError, FinRelTerm};
@@ -76,11 +78,11 @@ impl TheorySet {
         Self::from_raw_with_definitions(raw, None)
     }
 
-    /// Resolve declarations, authorizing `!definition` with a judgment `2 -> 1`.
-    /// Pass the same hexpr to `check` or `dv_check` when checking these theories.
+    /// Resolve declarations with trusted judgment/formation pairs for `!definition`.
+    /// Pass the used pairs to `check` or `dv_check` when checking these theories.
     pub fn from_raw_with_definitions(
         raw: RawTheorySet,
-        allow_defs: Option<&Hexpr>,
+        allow_defs: Option<&[DefinitionAuthorization]>,
     ) -> Result<Self, LoadError> {
         resolve_raw_theory_set(raw, allow_defs)
     }
@@ -88,7 +90,7 @@ impl TheorySet {
     /// Parse and resolve text with an optional authorization for `!definition`.
     pub fn from_text_with_definitions(
         text: &str,
-        allow_defs: Option<&Hexpr>,
+        allow_defs: Option<&[DefinitionAuthorization]>,
     ) -> Result<Self, LoadError> {
         Self::from_raw_with_definitions(RawTheorySet::from_text(text)?, allow_defs)
     }
@@ -96,7 +98,7 @@ impl TheorySet {
     /// Merge files before elaborating their syntactic definitions and resolving types.
     pub fn from_files_with_definitions<I>(
         paths: I,
-        allow_defs: Option<&Hexpr>,
+        allow_defs: Option<&[DefinitionAuthorization]>,
     ) -> Result<Self, LoadError>
     where
         I: IntoIterator<Item = PathBuf>,
@@ -141,7 +143,7 @@ impl TheorySet {
 
 fn resolve_raw_theory_set(
     raw: RawTheorySet,
-    allow_defs: Option<&Hexpr>,
+    allow_defs: Option<&[DefinitionAuthorization]>,
 ) -> Result<TheorySet, LoadError> {
     let mut raw = raw.with_extensions()?;
     let syntactic_definitions = syntactic_definitions::declare_symbols(&mut raw, allow_defs)?;
@@ -195,24 +197,22 @@ fn resolve_raw_theory_set(
             );
         }
 
-        let definition_judgment = if let Some(definitions) = syntactic_definitions.get(&theory_id.0)
-        {
-            let judgment = allow_defs.expect("syntactic definitions require authorization");
-            syntactic_definitions::elaborate_rules(
-                &mut arrows,
-                &theories[&syntax],
-                definitions,
-                judgment,
-            )?;
-            Some(judgment.clone())
-        } else {
-            None
-        };
+        let definition_authorizations =
+            if let Some(definitions) = syntactic_definitions.get(&theory_id.0) {
+                syntactic_definitions::elaborate_rules(
+                    &mut arrows,
+                    &theories[&syntax],
+                    definitions,
+                    allow_defs.unwrap_or_default(),
+                )?
+            } else {
+                Vec::new()
+            };
 
         let mut theory = Theory::Theory {
             syntax,
             arrows,
-            definition_judgment,
+            definition_authorizations,
         };
 
         for name in definitions {

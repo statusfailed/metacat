@@ -1,7 +1,7 @@
 use crate::definition_cycles::validate_definition_cycles;
 use crate::path::{GeneratorMetavariables, PathFunctor};
 use crate::saturation::{SaturationError, wire_saturation};
-use crate::theory::{Term, Theory};
+use crate::theory::{DefinitionAuthorization, Term, Theory};
 use crate::union_find::UnionFind;
 use hexpr::Operation;
 use open_hypergraphs::array::vec::VecArray;
@@ -37,7 +37,7 @@ impl CheckResult {
 
 #[derive(Debug, Error)]
 pub enum Error {
-    #[error("Syntactic definitions require the same authorization hexpr used during loading")]
+    #[error("Syntactic definitions require the judgment/formation pairs used during loading")]
     DefinitionAuthorization,
     #[error("Type maps had invalid arity/coarity")]
     InvalidTypeMaps,
@@ -77,7 +77,7 @@ impl From<SaturationError> for Error {
 /// The proof graph must be monogamous and acyclic. This restriction does not
 /// apply to its syntax/type maps, which may share nodes.
 /// Transitively referenced definitions must also have acyclic dependencies.
-/// `allow_defs` must match the judgment used to load any syntactic definitions.
+/// `allow_defs` must include each judgment/formation pair used during loading.
 /// As with other rules, their DV conditions are enforced by `dv_check`.
 ///
 /// [`CheckResult::proof_classes`] transports wire saturation back to the nodes
@@ -88,13 +88,15 @@ pub fn check(
     source: Term,
     target: Term,
     arrow: &mut Term,
-    allow_defs: Option<&hexpr::Hexpr>,
+    allow_defs: Option<&[DefinitionAuthorization]>,
 ) -> Result<CheckResult, Error> {
     if let Theory::Theory {
-        definition_judgment: Some(judgment),
+        definition_authorizations,
         ..
     } = theory
-        && allow_defs != Some(judgment)
+        && !definition_authorizations
+            .iter()
+            .all(|used| allow_defs.unwrap_or_default().contains(used))
     {
         return Err(Error::DefinitionAuthorization);
     }

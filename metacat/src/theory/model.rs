@@ -28,6 +28,16 @@ pub struct TheorySet {
     pub theories: BTreeMap<TheoryId, Theory>,
 }
 
+/// Trusted authorization for a syntactic definition and its optional formation rule.
+/// The judgment has shape `2 -> 1`; the formation wrapper has shape `1 -> 1`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DefinitionAuthorization {
+    /// Complete definition judgment, including any provability marker.
+    pub judgment: Hexpr,
+    /// Formation of a syntax term, e.g. `wff` or `class`; `None` omits that rule.
+    pub formation: Option<Hexpr>,
+}
+
 /// A resolved theory in a loaded file.
 #[derive(Clone, Debug)]
 pub enum Theory {
@@ -38,8 +48,8 @@ pub enum Theory {
         syntax: TheoryId,
         arrows: BTreeMap<Operation, TheoryArrow>,
         /// Authorization used to elaborate this theory's syntactic definitions.
-        /// Checking requires the same hexpr, supplied independently by the caller.
-        definition_judgment: Option<Hexpr>,
+        /// Checking requires each used pair, supplied independently by the caller.
+        definition_authorizations: Vec<DefinitionAuthorization>,
     },
 }
 

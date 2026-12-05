@@ -1,4 +1,4 @@
-# cargo run -- check --allow-defs '(iff |-)' examples/syntactic-definitions.hex
+# cargo run -- check --allow-defs '(iff |-)' -- examples/syntactic-definitions.hex
 
 (theory syntax nat {
   (arr not : 1 -> 1)

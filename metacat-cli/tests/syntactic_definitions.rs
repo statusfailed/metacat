@@ -8,7 +8,14 @@ fn example() -> std::path::PathBuf {
 #[test]
 fn checks_the_example_with_authorization_and_rejects_missing_or_invalid_authorization() {
     let good = Command::new(env!("CARGO_BIN_EXE_metacat"))
-        .args(["check", "--theory", "proof", "--allow-defs", "(iff |-)"])
+        .args([
+            "check",
+            "--theory",
+            "proof",
+            "--allow-defs",
+            "(iff |-)",
+            "--",
+        ])
         .arg(example())
         .output()
         .unwrap();
@@ -31,7 +38,7 @@ fn checks_the_example_with_authorization_and_rejects_missing_or_invalid_authoriz
     assert!(String::from_utf8_lossy(&missing.stderr).contains("--allow-defs"));
 
     let invalid = Command::new(env!("CARGO_BIN_EXE_metacat"))
-        .args(["check", "--allow-defs", "not"])
+        .args(["check", "--allow-defs", "not", "--"])
         .arg(example())
         .output()
         .unwrap();
@@ -59,7 +66,7 @@ fn cli_checks_generated_freshness_conditions() {
     )
     .unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_metacat"))
-        .args(["check", "--allow-defs", "(iff |-)"])
+        .args(["check", "--allow-defs", "(iff |-)", "--"])
         .arg(&path)
         .output()
         .unwrap();
@@ -69,4 +76,73 @@ fn cli_checks_generated_freshness_conditions() {
     let error = String::from_utf8_lossy(&result.stderr);
     assert!(error.contains("proof exploit"), "{error}");
     assert!(error.contains("forbidden reachability"), "{error}");
+}
+
+#[test]
+fn checks_formula_and_class_definitions_with_their_formation_wrappers() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../examples/syntactic-definitions-formation.hex");
+    let args = [
+        "--allow-defs",
+        "(iff |-)",
+        "wff",
+        "--allow-defs",
+        "(= |-)",
+        "class",
+    ];
+    let result = Command::new(env!("CARGO_BIN_EXE_metacat"))
+        .arg("check")
+        .args(args)
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let output = String::from_utf8_lossy(&result.stdout);
+    for name in ["wa", "wnonempty", "csingleton"] {
+        assert!(output.contains(&format!("proof {name} :")), "{output}");
+    }
+    let invalid = Command::new(env!("CARGO_BIN_EXE_metacat"))
+        .args([
+            "check",
+            "--allow-defs",
+            "(iff |-)",
+            "iff",
+            "--allow-defs",
+            "(= |-)",
+            "class",
+        ])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("formation must have shape 1 -> 1"));
+}
+
+#[test]
+fn cli_enforces_freshness_in_formation_rules() {
+    let path =
+        std::env::temp_dir().join(format!("metacat-formation-dv-{}.hex", std::process::id()));
+    let text = include_str!("../../examples/syntactic-definitions-formation.hex")
+        .replace("(def wnonempty (dv (del sel))", "(def wnonempty");
+    std::fs::write(&path, text).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_metacat"))
+        .args([
+            "check",
+            "--allow-defs",
+            "(iff |-)",
+            "wff",
+            "--allow-defs",
+            "(= |-)",
+            "class",
+        ])
+        .arg(&path)
+        .output()
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("proof wnonempty"));
 }

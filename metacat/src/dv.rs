@@ -96,7 +96,7 @@ pub fn dv_check(
     target: Term,
     ar: Option<&FinRelTerm>,
     arrow: &mut Term,
-    allow_defs: Option<&hexpr::Hexpr>,
+    allow_defs: Option<&[crate::theory::DefinitionAuthorization]>,
 ) -> Result<CheckResult, DvError> {
     let result = check::check(theory, source, target, arrow, allow_defs)?;
     let boundary_ar = interpret_ar(ar, result.phi.sources.len(), DvLocation::Boundary)?;

@@ -1,10 +1,13 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use colored::Colorize;
-use hexpr::{Hexpr, Operation};
+use hexpr::Operation;
 use metacat::check::check;
 use metacat::dv::dv_check;
 use metacat::syntax::SyntaxGraph;
-use metacat::theory::{Theory, TheoryId, TheorySet};
+use metacat::theory::{DefinitionAuthorization, Theory, TheoryId, TheorySet};
+
+mod definition_args;
+use definition_args::DefinitionArgs;
 use open_hypergraphs_dot::{Options, svg::to_svg_with};
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -34,9 +37,8 @@ enum Command {
         #[arg(long)]
         theory: Option<String>,
 
-        /// Authorize syntactic definitions using a syntax hexpr of shape 2 -> 1.
-        #[arg(long, value_name = "HEXPR", value_parser = parse_judgment)]
-        allow_defs: Option<Hexpr>,
+        #[command(flatten)]
+        definitions: DefinitionArgs,
 
         /// Theory files to load together.
         #[arg(required = true)]
@@ -68,9 +70,8 @@ enum ArrowFormat {
         #[arg(short, long, value_enum, default_value_t = Orientation::Lr)]
         orientation: Orientation,
 
-        /// Judgment hexpr used to elaborate syntactic definitions, e.g. '(iff |-)'.
-        #[arg(long, value_name = "HEXPR", value_parser = parse_judgment)]
-        allow_defs: Option<Hexpr>,
+        #[command(flatten)]
+        definitions: DefinitionArgs,
     },
 }
 
@@ -84,24 +85,16 @@ fn main() -> anyhow::Result<()> {
         Command::Check {
             theory,
             paths,
-            allow_defs,
-        } => check_files(theory, paths, allow_defs.as_ref()),
+            definitions,
+        } => check_files(theory, paths, definitions.as_option()),
         Command::Arrow { format } => arrow(format),
     }
-}
-
-fn parse_judgment(text: &str) -> Result<Hexpr, String> {
-    let mut expressions = hexpr::parse_hexprs(text).map_err(|e| e.to_string())?;
-    if expressions.len() != 1 {
-        return Err("expected one judgment hexpr".into());
-    }
-    Ok(expressions.remove(0))
 }
 
 fn check_files(
     theory: Option<String>,
     paths: Vec<PathBuf>,
-    allow_defs: Option<&Hexpr>,
+    allow_defs: Option<&[DefinitionAuthorization]>,
 ) -> anyhow::Result<()> {
     let theories = TheorySet::from_files_with_definitions(paths, allow_defs)?;
     let failures = match theory {
@@ -131,7 +124,11 @@ fn check_files(
     }
 }
 
-fn check_theory(theory_id: &TheoryId, theory: &Theory, allow_defs: Option<&Hexpr>) -> usize {
+fn check_theory(
+    theory_id: &TheoryId,
+    theory: &Theory,
+    allow_defs: Option<&[DefinitionAuthorization]>,
+) -> usize {
     let Theory::Theory { arrows, .. } = theory else {
         return 0;
     };
@@ -185,8 +182,14 @@ fn arrow(format: ArrowFormat) -> anyhow::Result<()> {
             name,
             paths,
             orientation,
-            allow_defs,
-        } => render_svg(theory_name, name, paths, orientation, allow_defs.as_ref()),
+            definitions,
+        } => render_svg(
+            theory_name,
+            name,
+            paths,
+            orientation,
+            definitions.as_option(),
+        ),
     }
 }
 
@@ -195,7 +198,7 @@ fn render_svg(
     name: String,
     paths: Vec<PathBuf>,
     orientation: Orientation,
-    allow_defs: Option<&Hexpr>,
+    allow_defs: Option<&[DefinitionAuthorization]>,
 ) -> anyhow::Result<()> {
     let theories = TheorySet::from_files_with_definitions(paths, allow_defs)?;
     let theory_id = TheoryId(theory_name.parse()?);
@@ -274,13 +277,13 @@ mod tests {
         let Command::Check {
             theory,
             paths,
-            allow_defs,
+            definitions,
         } = cli.command
         else {
             panic!("expected check command");
         };
         assert!(cli.color);
-        assert!(allow_defs.is_none());
+        assert!(definitions.authorizations.is_empty());
         assert_eq!(theory.as_deref(), Some("proof"));
         assert_eq!(
             paths,
@@ -310,7 +313,7 @@ mod tests {
                     name,
                     paths,
                     orientation,
-                    allow_defs,
+                    definitions,
                 },
         } = cli.command
         else {
@@ -323,21 +326,123 @@ mod tests {
             [PathBuf::from("syntax.hex"), PathBuf::from("proof.hex")]
         );
         assert_eq!(orientation, Orientation::Tb);
-        assert!(allow_defs.is_none());
+        assert!(definitions.authorizations.is_empty());
     }
 
     #[test]
-    fn parses_definition_authorization() {
-        let cli =
-            Cli::try_parse_from(["metacat", "check", "--allow-defs", "(iff |-)", "proof.hex"])
-                .unwrap();
-        let Command::Check { allow_defs, .. } = cli.command else {
+    fn parses_definition_authorizations() {
+        let cli = Cli::try_parse_from([
+            "metacat",
+            "check",
+            "--allow-defs",
+            "(iff |-)",
+            "wff",
+            "--allow-defs",
+            "(= |-)",
+            "class",
+            "proof.hex",
+        ])
+        .unwrap();
+        let Command::Check {
+            definitions, paths, ..
+        } = cli.command
+        else {
             panic!("expected check")
         };
-        assert_eq!(allow_defs, Some(parse_judgment("(iff |-)").unwrap()));
-        assert!(
-            Cli::try_parse_from(["metacat", "check", "--allow-defs", "iff |-", "proof.hex"])
-                .is_err()
+        assert_eq!(
+            definitions.authorizations,
+            vec![
+                DefinitionAuthorization {
+                    judgment: "(iff |-)".parse().unwrap(),
+                    formation: Some("wff".parse().unwrap())
+                },
+                DefinitionAuthorization {
+                    judgment: "(= |-)".parse().unwrap(),
+                    formation: Some("class".parse().unwrap())
+                },
+            ]
         );
+        assert_eq!(paths, [PathBuf::from("proof.hex")]);
+        let cli = Cli::try_parse_from([
+            "metacat",
+            "check",
+            "--allow-defs",
+            "(iff |-)",
+            "--allow-defs",
+            "(= |-)",
+            "class",
+            "--",
+            "a.hex",
+            "b.hex",
+        ])
+        .unwrap();
+        let Command::Check {
+            definitions, paths, ..
+        } = cli.command
+        else {
+            panic!("expected check")
+        };
+        assert!(definitions.authorizations[0].formation.is_none());
+        assert_eq!(
+            definitions.authorizations[1].formation,
+            Some("class".parse().unwrap())
+        );
+        assert_eq!(paths, [PathBuf::from("a.hex"), PathBuf::from("b.hex")]);
+        let cli = Cli::try_parse_from([
+            "metacat",
+            "check",
+            "--allow-defs",
+            "(iff |-)",
+            "--",
+            "proof.hex",
+        ])
+        .unwrap();
+        let Command::Check { definitions, .. } = cli.command else {
+            panic!("expected check")
+        };
+        assert!(definitions.authorizations[0].formation.is_none());
+        assert!(
+            Cli::try_parse_from([
+                "metacat",
+                "check",
+                "--allow-defs",
+                "iff |-",
+                "--",
+                "proof.hex",
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn svg_accepts_paired_definition_authorization() {
+        let cli = Cli::try_parse_from([
+            "metacat",
+            "arrow",
+            "svg",
+            "proof",
+            "wa",
+            "--allow-defs",
+            "(iff |-)",
+            "wff",
+            "proof.hex",
+        ])
+        .unwrap();
+        let Command::Arrow {
+            format: ArrowFormat::Svg {
+                definitions, paths, ..
+            },
+        } = cli.command
+        else {
+            panic!("expected SVG")
+        };
+        assert_eq!(
+            definitions.authorizations,
+            vec![DefinitionAuthorization {
+                judgment: "(iff |-)".parse().unwrap(),
+                formation: Some("wff".parse().unwrap()),
+            }]
+        );
+        assert_eq!(paths, [PathBuf::from("proof.hex")]);
     }
 }
