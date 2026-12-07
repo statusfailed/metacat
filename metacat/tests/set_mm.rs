@@ -50,7 +50,6 @@ fn foundational_axioms_are_present_without_assuming_theorems() {
         .iter()
         .copied()
         .chain([
-            "fresh",
             "wn",
             "wi",
             "wb",
@@ -161,22 +160,26 @@ fn every_proof_checks_and_specialization_has_no_circular_dependencies() {
 
 #[test]
 fn specialization_allows_the_formula_to_contain_the_bound_variable() {
-    let theory = theory_with(
-        r#"
-        (def set.proof sp-equality
-          : setvar
-          -> {[x.]
+    // a and b supply sp's auxiliary typing witnesses. x remains compound, and
+    // the substituted formula x = x contains the very variable quantified over.
+    let example = r#"
+        (def set.proof sp-equality (dv {del _})
+          : ([a b x . x a b] {setvar setvar setvar})
+          -> {[a b x.]
             ({([.x] cv) ([.x] cv)} = [eq.])
             ({([.x eq] forall) [.eq]} => |-)
           }
-          = (mm-copy-setvar {_ mm-copy-setvar} {weq _} sp))
-        "#,
-    );
+          = ({(mm-copy-setvar {_ mm-copy-setvar} {weq _}) _ _} sp))
+        "#;
+    let theory = theory_with(example);
     check_definition(&theory, "sp-equality").unwrap();
 
-    // Neither sp nor its use above needs x to be declared bare.
-    let sp = theory.get_arrow(&"sp".parse().unwrap()).unwrap();
-    assert!(sp.ar.is_none());
+    // The witnesses' bareness is still required, even though x is not bare.
+    let missing_dv = theory_with(&example.replace(" (dv {del _})", ""));
+    assert!(matches!(
+        check_definition(&missing_dv, "sp-equality"),
+        Err(DvError::BoundaryBareness { .. })
+    ));
 }
 
 #[test]
