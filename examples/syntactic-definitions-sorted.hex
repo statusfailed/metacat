@@ -1,0 +1,75 @@
+# cargo run -- check --allow-defs '(iff |-)' wff --allow-defs '(= |-)' class examples/syntactic-definitions-sorted.hex
+
+# Syntax constructors have type maps in a separate category of sorts.
+(theory sorts nat {
+  (arr formula : 0 -> 1)
+  (arr variable : 0 -> 1)
+  (arr collection : 0 -> 1)
+  (arr judgment : 0 -> 1)
+})
+
+(theory syntax sorts {
+  (arr not : formula -> formula)
+  (arr implies : {formula formula} -> formula)
+  (arr iff : {formula formula} -> formula)
+  (arr |- : formula -> judgment)
+  (arr wff : formula -> judgment)
+  (arr class : collection -> judgment)
+  (arr setvar : variable -> judgment)
+  (arr in : {variable collection} -> formula)
+  (arr exists : {variable formula} -> formula)
+  (arr = : {collection collection} -> formula)
+  (arr pair : {collection collection} -> collection)
+})
+
+# A small illustrative trusted fragment, including formation of the old syntax.
+(theory proof syntax {
+  (arr wn : wff -> (not wff))
+  (arr wi : {wff wff} -> (implies wff))
+  (arr win : {setvar class} -> (in wff))
+  (arr wex : {setvar wff} -> (exists wff))
+  (arr cpair : {class class} -> (pair class))
+  (arr copy-setvar : setvar -> ([x . x x] {setvar setvar}))
+  (arr copy-class : class -> ([A . A A] {class class}))
+  (arr biid : wff -> ([p . p p] iff |-))
+  (arr eqid : class -> ([A . A A] = |-))
+  (arr rename (dv ({del del} sel))
+    : [x y A .]
+    -> ([x y A . x x A y y A] {({_ in} exists) ({_ in} exists)} iff |-))
+
+  (!definition (and : {formula formula} -> formula)
+    (judgment (iff |-))
+    ([ph ps] and)
+    ([ph ps] {_ not} implies not))
+
+  (!definition (nonempty : collection -> formula)
+    (judgment (iff |-)) (dv (del sel))
+    ([x A . A] nonempty)
+    ([x A . x x A] {_ in} exists))
+
+  (!definition (singleton : collection -> collection)
+    (judgment (= |-))
+    ([A] singleton)
+    ([A . A A] pair))
+
+  # Formation of each new symbol is derived from formation of its body.
+  (def wa : {wff wff} -> (and wff)
+    = ({_ wn} wi wn wf-and))
+  (def csingleton : class -> (singleton class)
+    = (copy-class cpair wf-singleton))
+
+  # Hidden x requires an independence proof as well as body formation.
+  (def wnonempty (dv (del sel))
+    : {setvar class} -> ([x A . A] nonempty wff)
+    = ({({copy-setvar _} {_ win} wex) rename} wf-nonempty))
+
+  (def dfand : {wff wff}
+    -> ([p q . p q p q] {and ({_ not} implies not)} iff |-)
+    = ({_ wn} wi wn biid df-and))
+  (def dfsingleton : class
+    -> ([A . A A A] {singleton pair} = |-)
+    = (copy-class cpair eqid df-singleton))
+  (def dfnonempty (dv (del sel)) : [x A .]
+    -> ([x A . A x x A] {nonempty ({_ in} exists)} iff |-)
+    = (rename df-nonempty))
+})
