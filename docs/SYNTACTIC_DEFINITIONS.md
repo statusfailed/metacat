@@ -129,7 +129,7 @@ The optional second hexpr is a `1 -> 1` formation judgment, described below.
 For example, untrusted code can declare `and` as follows:
 
     (!definition
-        (and : 2 -> 1)             # symbol, arity and coarity
+        (and : 2 -> 1)             # symbol and its type maps
         ([φ ψ] and)                # symbol application
         ([φ ψ] {_ ¬} → ¬)          # body: ¬(φ → ¬ψ)
     )
@@ -335,11 +335,22 @@ derives formula and class formation, including hidden-variable justification:
 Inside a proof theory, `!definition` introduces its symbol in that theory's
 syntax category and a conditional rule named `df-<symbol>` in the proof theory.
 With a formation wrapper it also introduces `wf-<symbol>` as described above.
-The numeric symbol profile currently requires a syntax category over `nat`.
+The symbol profile uses the same source and target hexprs as an `arr`
+declaration, interpreted in the syntax category's own base. Over `nat`, write
+`(and : 2 -> 1)`; over a category of sorts, write, for example,
+`(and : {formula formula} -> formula)`. Compound sort expressions and shared
+sort parameters are allowed. The two type maps must have the same domain,
+and the interpreted target map must have exactly one output.
 The user proves the final theorem by composing a justification with this rule;
 even definitions without hidden inputs require a justification, such as reflexivity.
 At top level, prefix the declaration with its proof theory:
 `(!definition proof (d : 1 -> 1) ...annotations... ...application... ...body...)`.
+
+[`examples/syntactic-definitions-sorted.hex`](../examples/syntactic-definitions-sorted.hex)
+uses a separate category of formula, variable, collection, and judgment sorts,
+including formation rules and a definition with a hidden variable:
+
+    cargo run -- check --allow-defs '(iff |-)' wff --allow-defs '(= |-)' class examples/syntactic-definitions-sorted.hex
 
 Library callers construct the trusted pairs using `metacat::theory::DefinitionAuthorization`:
 

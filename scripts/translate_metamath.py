@@ -3,18 +3,29 @@
 
 Usage (Python 3.10+, standard library only)::
 
-    python3 scripts/translate_metamath.py set.mm -o examples/set.hex --check
-    cargo run -- check examples/set.hex
+    python3 scripts/translate_metamath.py set.mm --check
+    cargo run --release --example verify_metamath -- --stream-generated --allow-defs '(mm-wb |-)' wff --allow-defs '(mm-wceq |-)' class fol/axioms.hex fol/set.hex
 
 The input must be self-contained: $[ includes $] are not supported. Syntax is
 derived from syntactic $a declarations. Compressed and uncompressed proofs are
 replayed (including substitutions and $d checks), then emitted as shared DAGs
 with explicit, judgment-specific copying and discarding operations.
+Optional floating hypotheses become additional typed proof inputs, propagated
+through callers with explicit bareness and DV requirements. They are not
+discharged by a local-variable introduction axiom.
+
+The default output is split into fol/axioms.hex (the explicit audited trust
+base) and fol/set.hex (no axiom declarations). User syntax uses !definition;
+its defining equations and formation rules are derived by ordinary proofs.
+The only retained definition axioms are the authorized bootstrap rules df-bi,
+df-clab, df-cleq and df-clel. Unjustified definitions and non-core axioms are
+reported as unavailable, along with affected theorems. --legacy-axioms retains
+the older import that assumes every source $a, including mathbox axioms.
 
 --check uses the repository's Rust verify_metamath example and retains only
 successfully checked proofs with checked dependencies. Without it, the output
 contains candidates, not Metacat-verified proofs. In either mode a JSON report
-and a TSV list of untranslated theorems accompany the output. Failed theorems
+and a TSV list of untranslated assertions accompany the output. Failed theorems
 are never introduced as axioms. Unavailable lemmas are inlined where possible.
 
 Bundled Metamath theorems are unbundled into explicit identification patterns
@@ -22,7 +33,8 @@ compatible with their $d conditions. A merged case uses one metavariable in
 several places; distinct bare variables remain distinct. Proof applications
 select the matching variant. Ordinary non-bare metavariables need no splitting.
 Derived interfaces may omit redundant $d pairs, but --check verifies the
-resulting stronger theorem; primitive assumptions are never weakened.
+exported interface, including auxiliary inputs; primitive assumptions are
+never weakened.
 
 Unbundling can grow exponentially. --max-variants limits eager enumeration per
 assertion (0 is unlimited); additional variants required by proofs are generated
@@ -180,6 +192,8 @@ class Step:
     arguments: tuple
     expression: tuple
     local: bool = False
+    # Actual syntax variables required bare by an elaborated !definition rule.
+    required_bare: tuple = ()
 
 
 def prove(database, theorem):
@@ -532,7 +546,7 @@ STRUCTURAL_ARROWS = {
     f"mm-{operation}-{suffix}"
     for operation in ("copy", "discard") for suffix in PROOF_SORTS.values()
 }
-GENERATED_HELPERS = STRUCTURAL_ARROWS | {"fresh", "fresh-wff", "fresh-class"}
+GENERATED_HELPERS = STRUCTURAL_ARROWS
 
 
 def validate_helper_names(database):
@@ -562,20 +576,13 @@ def proof_hex(database, statement, root, aliases=None):
             return nodes[step]
         s = database[step.label]
         if s.kind in ("$f", "$e"):
-            if step.local or step.label not in names:
-                require(s.kind == "$f" and s.expression[0] in ("setvar", "wff", "class"),
-                        f"{statement.label}: cannot introduce local hypothesis {step.label}")
-                name = "dummy-" + str(len(nodes))
-                operation = "fresh" if s.expression[0] == "setvar" else "fresh-" + s.expression[0]
-                commands.append(([], operation, name))
-                sorts[name] = step.expression[0]
-                nodes[step] = name
-                if not step.local:
-                    names[step.label] = name
-                return name
+            require(not step.local and step.label in names,
+                    f"{statement.label}: unexposed typing input {step.label}; elaborate its context first")
             return names[step.label]
         args = [visit(argument) for argument in step.arguments]
-        key = (step.label, tuple(args))
+        # Macro rules have no floating proof inputs for unused public arguments.
+        # Preserve distinct instances even when their proof premises coincide.
+        key = (step.label, tuple(args), step.expression if len(s.expression) == 1 else ())
         if key in applications:
             nodes[step] = applications[key]
             return nodes[step]
@@ -673,8 +680,11 @@ def generate(database, source_hash):
         selected.add(label)
     parser = FormulaParser({s.expression[1]: s.expression[0] for s in database.values() if s.kind == "$f"})
     translator = ProofTranslator(database, max_steps=20000)
+    database = translator.database
+    from metamath_context import ExplicitContext
+    contexts = ExplicitContext(database)
     output = []
-    for s in database.values():
+    for s in list(database.values()):
         if s.label not in selected:
             continue
         proof = prove(database, s) if s.kind == "$p" else None
@@ -686,7 +696,8 @@ def generate(database, source_hash):
                 f"{s.label}: axiom DV pattern is not representable")
         if proof:
             proof, _ = translator.expand(s, proof)
-        output.append(declaration(database, parser, s, bare, proof, aliases={}))
+        exported, proof, exported_bare = contexts.elaborate(s, proof, bare)
+        output.append(declaration(database, parser, exported, exported_bare, proof, aliases={}))
         translator.bare[s.label] = bare
     syntax = ["(theory set.syntax nat {", "  (arr wff : 1 -> 1)", "  (arr setvar : 1 -> 1)", "  (arr class : 1 -> 1)", "  (arr |- : 1 -> 1)"]
     syntax.extend("  (arr " + name + " : " + str(arity) + " -> 1)" for name, arity in parser.constructors.items())
@@ -714,13 +725,12 @@ def generate(database, source_hash):
 # DV annotations order syntax metavariables as B + C. An ar edge permits
 # occurrence of a bare variable (B) in an ordinary metavariable (C). Derived
 # interfaces use the full translator's proof-based bareness inference; redundant
-# source $d conditions need not become annotations. sp needs no DV annotation.
+# source $d conditions need not become annotations. Auxiliary typing witnesses
+# are explicit inputs with the bareness and DV conditions required by the proof.
 # ax7v/ax7v1/ax7v2 are inlined to ax-7, preserving the original fragment's scope.
-# fresh introduces a local set-variable hypothesis, not a provability axiom;
-# its uses in equid and 19.8a discharge the original dummy-variable conditions.
 
 """
-    return header + "\n".join(syntax) + "\n\n(theory set.proof set.syntax {\n" + structural_declarations() + "  # A local set-variable declaration, used for Metamath's dummy variables.\n  (arr fresh (dv del) : [x.] -> ([x] setvar))\n\n" + "\n".join(output) + "})\n"
+    return header + "\n".join(syntax) + "\n\n(theory set.proof set.syntax {\n" + structural_declarations() + "\n".join(output) + "})\n"
 
 
 def proof_steps(root):
@@ -836,11 +846,12 @@ def specialize_proof(root, variant):
     copies, hypotheses = {}, {}
     for step in proof_steps(root):
         expression = tuple(variant.renaming.get(x, x) for x in step.expression)
-        if step.label in variant.hypotheses:
+        if step.label in variant.hypotheses and not step.local:
             label = variant.hypotheses[step.label]
             copied = hypotheses.setdefault(label, Step(label, (), expression))
         else:
-            copied = Step(step.label, tuple(copies[c] for c in step.arguments), expression, step.local)
+            copied = Step(step.label, tuple(copies[c] for c in step.arguments), expression, step.local,
+                          tuple(variant.renaming.get(v, v) for v in step.required_bare))
         copies[step] = copied
     return copies[root]
 
@@ -855,7 +866,9 @@ class ProofTranslator:
         self.variants = {}
         self.ensure_variant = None
         self.max_steps = max_steps
-        self.template = lru_cache(maxsize=64)(lambda label: prove(database, database[label]))
+        self.generated = {}
+        self.macro_rules = set()
+        self.template = lru_cache(maxsize=64)(lambda label: self.generated[label] if label in self.generated else prove(database, database[label]))
 
     def expand(self, statement, root):
         memo = {}
@@ -873,7 +886,7 @@ class ProofTranslator:
             if s.kind in ("$f", "$e"):
                 return step
             args = tuple(rewrite(child) for child in step.arguments)
-            key = (step.label, args)
+            key = (step.label, args, step.expression if step.label in self.macro_rules else ())
             if key in applications:
                 memo[step] = applications[key]
                 return memo[step]
@@ -910,25 +923,30 @@ class ProofTranslator:
                         selected = variant.statement.label
                         selected_args = tuple(args[i] for i in variant.inputs)
             if selected in self.bare:
-                result = Step(selected, selected_args, step.expression)
+                result = Step(selected, selected_args, step.expression, required_bare=step.required_bare)
             else:
-                require(s.kind == "$p", f"unavailable axiom {s.label}")
+                require(s.kind == "$p" or s.label in self.generated, f"unavailable axiom {s.label}")
                 inlined.add(s.label)
                 bindings = dict(zip(s.hypotheses, args))
                 copies = {}
+                template_substitution = {
+                    self.database[h].expression[1]: arg.expression[1:]
+                    for h, arg in bindings.items() if self.database[h].kind == "$f"
+                }
 
                 def instantiate(node):
                     nonlocal fresh
                     if node in copies:
                         return copies[node]
                     original = self.database[node.label]
-                    if node.label in bindings:
+                    if node.label in bindings and not node.local:
                         return bindings[node.label]
                     if original.kind == "$f":
                         require(original.expression[0] in ("setvar", "wff", "class"),
                                 f"cannot inline {s.label}: local {original.expression[0]} hypothesis")
                         fresh += 1
                         copied = Step(node.label, (), (original.expression[0], f"@local{fresh}"), local=True)
+                        template_substitution[node.expression[1]] = copied.expression[1:]
                     else:
                         require(original.kind in ("$a", "$p"), "unbound essential hypothesis")
                         children = tuple(instantiate(child) for child in node.arguments)
@@ -937,8 +955,13 @@ class ProofTranslator:
                             for h, child in zip(original.hypotheses, children)
                             if self.database[h].kind == "$f"
                         }
-                        expression = tuple(y for x in original.expression for y in substitution.get(x, (x,)))
-                        copied = Step(node.label, children, expression)
+                        if node.label in self.macro_rules:
+                            expression = tuple(y for x in node.expression for y in template_substitution.get(x, (x,)))
+                            required = tuple(template_substitution.get(v, (v,))[0] for v in node.required_bare)
+                        else:
+                            expression = tuple(y for x in original.expression for y in substitution.get(x, (x,)))
+                            required = ()
+                        copied = Step(node.label, children, expression, required_bare=required)
                     copies[node] = copied
                     return copied
 
@@ -971,6 +994,7 @@ class ProofTranslator:
                     bare = remaining
         if root:
             for step in proof_steps(root):
+                bare.update(v for v in step.required_bare if v in variables)
                 if self.database[step.label].kind not in ("$a", "$p"):
                     continue
                 called = self.database[step.label]
@@ -988,19 +1012,29 @@ class ProofTranslator:
         return result
 
 
-def generate_all(database, source_hash, excluded=(), max_steps=20000, through=None, max_variants=128):
+def generate_all(database, source_hash, excluded=(), max_steps=20000, through=None, max_variants=128,
+                 definition_port=None):
     """Build a candidate theory and an outcome for every selected assertion.
 
-    Primitive rules are original $a declarations/their specializations,
-    local-variable introduction, and explicit copying/discarding of judgments.
-    Unavailable $p variants are inlined if possible.
+    Legacy mode retains source $a declarations; definition_port restricts
+    those to its audited core and derives the remaining rules. Both modes
+    export local typing witnesses as inputs and explicitly copy/discard judgments.
+    Unavailable proved variants are inlined if possible.
     Redundant, unrepresentable $d pairs may disappear from derived interfaces,
     but these stronger claims must subsequently pass Metacat's DV checker.
     """
-    grammar = SyntaxGrammar(database)
-    translator = ProofTranslator(database, max_steps)
+    grammar = definition_port.grammar if definition_port else SyntaxGrammar(database)
+    translator = definition_port.translator if definition_port else ProofTranslator(database, max_steps)
     statements = list(database.values())
+    if definition_port:
+        # The audited core is available to every user proof, including source
+        # proofs of weaker choice axioms that precede AC's declaration.
+        limit = database[through].position if through else float("inf")
+        statements = [s for s in statements if s.position <= limit]
+        statements.sort(key=lambda s: not definition_port.is_trusted(s.label))
     database = translator.database
+    from metamath_context import ExplicitContext
+    contexts = ExplicitContext(database)
     validate_helper_names(database)
     syntax = ["(theory set.syntax nat {"]
     syntax.extend(f"  (arr {sort} : 1 -> 1)" for sort in ("wff", "setvar", "class", "|-"))
@@ -1014,6 +1048,8 @@ def generate_all(database, source_hash, excluded=(), max_steps=20000, through=No
         "# See set.report.json and set-untranslated.tsv for coverage and failures.\n"
         "# Constructors mm-LABEL come from the source's syntactic $a declarations.\n"
         "# Floating and essential hypotheses are explicit proof inputs.\n"
+        "# Auxiliary typing inputs carry the proof's required bareness and DVs.\n"
+        "# Callers supply these witnesses rather than silently discharge them.\n"
         "# mm-copy-* / mm-discard-* explicitly encode reusable judgments.\n"
         "# Some derived interfaces omit redundant $d pairs; retained proofs must\n"
         "# pass Metacat DV checking under those weaker assumptions.\n\n"
@@ -1022,24 +1058,31 @@ def generate_all(database, source_hash, excluded=(), max_steps=20000, through=No
     )
     prefix = header + "\n".join(syntax) + "\n\n(theory set.proof set.syntax {\n"
     prefix += structural_declarations()
-    for sort in ("setvar", "wff", "class"):
-        name = "fresh" if sort == "setvar" else "fresh-" + sort
-        prefix += f"  (arr {name} (dv del) : [x.] -> ([x] {sort}))\n"
-    prefix += "\n"
+    if definition_port:
+        _, prefix = definition_port.prefixes(source_hash, through)
     pieces = {}
     records = {}
     sources = {}
     started = time.monotonic()
     processed = 0
+    largest_auxiliary_context = 0
 
     def emit(s, root, bare, record):
+        nonlocal largest_auxiliary_context
+        if definition_port:
+            definition_port.validate_statement_syntax(s)
         if root:
             root, inlined = translator.expand(s, root)
             record["inlined"] = inlined
         uncovered = [pair for pair in sorted(s.dv) if not (set(pair) & set(bare))]
-        require(not uncovered or s.kind == "$p", "axiom DV pattern is not representable")
-        piece = declaration(database, grammar, s, bare, root, aliases={})
+        require(not uncovered or root is not None, "axiom DV pattern is not representable")
+        exported, exported_root, exported_bare = contexts.elaborate(s, root, bare)
+        piece = declaration(database, grammar, exported, exported_bare, exported_root, aliases={})
+        record["auxiliary_inputs"] = list(contexts.interfaces[s.label].auxiliary_sorts)
+        largest_auxiliary_context = max(largest_auxiliary_context, len(record["auxiliary_inputs"]))
         record["dependencies"] = sorted({n.label for n in proof_steps(root) if database[n.label].kind in ("$a", "$p")}) if root else []
+        if definition_port:
+            record["dependencies"] = [label for label in record["dependencies"] if label not in definition_port.macros]
         record["bare"] = bare
         if uncovered:
             record["omitted_dv_pairs"] = uncovered
@@ -1057,6 +1100,7 @@ def generate_all(database, source_hash, excluded=(), max_steps=20000, through=No
         s = variant.statement
         mapped_dv = {tuple(sorted(variant.renaming.get(v, v) for v in p)) for p in source.dv}
         record = {"kind": source.kind, "status": "candidate", "auxiliary": True,
+                  "derived": source.kind == "$p" or source.label in translator.generated,
                   "source_label": source.label, "identifications": variant.renaming,
                   "additional_dv_pairs": sorted(s.dv - mapped_dv)}
         records[s.label] = record
@@ -1064,7 +1108,7 @@ def generate_all(database, source_hash, excluded=(), max_steps=20000, through=No
         try:
             require(source.label not in excluded and s.label not in excluded,
                     "excluded after a failed Metacat check")
-            root = specialize_proof(translator.template(source.label), variant) if source.kind == "$p" else None
+            root = specialize_proof(translator.template(source.label), variant) if record["derived"] else None
             emit(s, root, variant.bare, record)
         except (TranslationError, RecursionError) as error:
             record.update(status="translation_failed", reason=str(error) or "recursion depth exceeded")
@@ -1078,7 +1122,18 @@ def generate_all(database, source_hash, excluded=(), max_steps=20000, through=No
         records[s.label] = record
         sources[s.label] = s
         try:
-            root = translator.template(s.label) if s.kind == "$p" else None
+            if s.kind == "$a" and definition_port:
+                root = definition_port.build(s)
+                if root:
+                    # Justification lemmas can occur later in set.mm. Inline
+                    # unavailable ones before inferring this rule's B/C split.
+                    root, inlined = translator.expand(s, root)
+                    record["inlined_justification"] = inlined
+                    translator.generated[s.label] = root
+                record["trusted"] = root is None
+            else:
+                root = translator.template(s.label) if s.kind == "$p" else None
+            record["derived"] = root is not None
             bare = translator.requirements(s, root)
             setvars = [h.expression[1] for h in floats(database, s) if h.expression[0] == "setvar"]
             split = any(x != y and tuple(sorted((x, y))) not in s.dv for x in bare for y in setvars)
@@ -1099,8 +1154,8 @@ def generate_all(database, source_hash, excluded=(), max_steps=20000, through=No
             if "variants" in record:
                 record["enumeration_error"] = record["reason"]
         if processed % 1000 == 0:
-            print(f"Translated {processed} source assertions ({len(pieces)} declarations emitted), {time.monotonic()-started:.1f}s", file=sys.stderr, flush=True)
-        if s.label == through:
+            print(f"Translated {processed} source assertions ({len(pieces)} declarations emitted; largest auxiliary context {largest_auxiliary_context}), {time.monotonic()-started:.1f}s", file=sys.stderr, flush=True)
+        if s.label == through and not definition_port:
             break
     # On-demand generation may have completed a family after its eager limit.
     for label, family in translator.variants.items():
@@ -1111,6 +1166,9 @@ def generate_all(database, source_hash, excluded=(), max_steps=20000, through=No
             record["enumeration_complete"] = all(
                 pattern in family for pattern in unbundled_patterns(setvars, record["bare"], source.dv))
     summarize_bundles(records)
+    # Release generation-only closures and exported contexts before Rust loads
+    # the generated database; subsequent checking passes use a new translator.
+    translator.ensure_variant = None
     return prefix, pieces, records
 
 
@@ -1122,10 +1180,13 @@ def write_hex(path, prefix, pieces):
         output.write("})\n")
 
 
-def check_candidates(path, records, pieces):
+def check_candidates(path, records, pieces, core=None, macro_rules=()):
     """Check actual Hex diagrams, then remove failures and all dependent proofs."""
     root = Path(__file__).resolve().parent
-    command = ["cargo", "run", "--release", "--quiet", "--example", "verify_metamath", "--", str(path.resolve())]
+    command = ["cargo", "run", "--release", "--quiet", "--example", "verify_metamath", "--", "--stream-generated"]
+    if core:
+        command.extend(["--allow-defs", "(mm-wb |-)", "wff", "--allow-defs", "(mm-wceq |-)", "class", str(core.resolve())])
+    command.append(str(path.resolve()))
     process = subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE, text=True)
     seen = set()
     failures = {}
@@ -1136,13 +1197,13 @@ def check_candidates(path, records, pieces):
             status, label, detail = fields
             require(label not in seen, f"duplicate checker result for {label}")
             seen.add(label)
-            if label in GENERATED_HELPERS:
+            if label in GENERATED_HELPERS or label in macro_rules:
                 require(status == "OK", f"generated helper {label} failed: {detail}")
                 continue
             require(label in pieces, f"unexpected checker result for {label}")
             record = records[label]
             if status == "OK":
-                record["status"] = "proved" if record["kind"] == "$p" else "axiom"
+                record["status"] = "proved" if record.get("derived", record["kind"] == "$p") else "axiom"
             else:
                 record.update(status="check_failed", reason=detail)
                 failures[label] = detail
@@ -1189,7 +1250,7 @@ def summarize_bundles(records):
         elif failed:
             record.update(status="translation_failed", reason="unavailable variants: " + ", ".join(failed))
         elif variants and all(v["status"] in ("proved", "axiom") for v in variants):
-            record["status"] = "proved" if record["kind"] == "$p" else "axiom"
+            record["status"] = "proved" if record.get("derived", record["kind"] == "$p") else "axiom"
             record.pop("reason", None)
         else:
             record["status"] = "candidate"
@@ -1208,9 +1269,9 @@ def write_report(path, source_hash, records, checked):
     path.with_suffix(".report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     missing = path.with_name(path.stem + "-untranslated.tsv")
     with missing.open("w", encoding="utf-8") as output:
-        output.write("theorem\tstatus\treason\tchecked_variants\n")
+        output.write("assertion\tstatus\treason\tchecked_variants\n")
         for label, record in assertions.items():
-            if record["kind"] == "$p" and record["status"] not in ("proved", "candidate"):
+            if record["status"] not in ("proved", "candidate", "axiom"):
                 reason = record.get("reason", "").replace("\t", " ").replace("\n", " ")
                 variants = [v for v in record.get("variants", ()) if auxiliaries[v]["status"] == "proved"]
                 output.write(f"{label}\t{record['status']}\t{reason}\t{','.join(variants)}\n")
@@ -1220,7 +1281,8 @@ def write_report(path, source_hash, records, checked):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("source", type=Path)
-    parser.add_argument("-o", "--output", type=Path, help="default: examples/set.hex (mini-set.hex with --mini)")
+    parser.add_argument("-o", "--output", type=Path, help="default: fol/set.hex (mini-set.hex with --mini)")
+    parser.add_argument("--legacy-axioms", action="store_true", help="legacy import retaining every source $a as a trusted axiom")
     parser.add_argument("--mini", action="store_true", help="translate the foundational/sp fragment; default: examples/mini-set.hex")
     parser.add_argument("--through", help="stop after this assertion (for incremental imports)")
     parser.add_argument("--max-steps", type=int, default=20000, help="maximum expanded proof steps; 0 is unlimited")
@@ -1230,11 +1292,13 @@ def main(argv=None):
     parser.add_argument("--check", action="store_true", help="retain only Metacat-checked proofs with checked dependencies")
     parser.add_argument("--passes", type=int, default=2, help="checking passes; inline failed lemmas on subsequent passes")
     args = parser.parse_args(argv)
-    args.output = args.output or Path("examples/mini-set.hex" if args.mini else "examples/set.hex")
+    args.output = args.output or Path("examples/mini-set.hex" if args.mini else "examples/set.hex" if args.legacy_axioms else "fol/set.hex")
     try:
         outputs = [args.output]
         if not args.mini:
             outputs.extend([args.output.with_suffix(".report.json"), args.output.with_name(args.output.stem + "-untranslated.tsv")])
+            if not args.legacy_axioms:
+                outputs.append(args.output.with_name("axioms.hex"))
         require(all(path.resolve() != args.source.resolve() for path in outputs),
                 "output must not overwrite the source database")
         require(args.max_steps >= 0 and args.max_variants >= 0 and args.passes >= 1, "invalid limit or pass count")
@@ -1245,6 +1309,9 @@ def main(argv=None):
             require(not args.check, "check the mini fragment separately with cargo run -- check")
             args.output.write_text(generate(database, hashlib.sha256(data).hexdigest()), encoding="utf-8")
             return 0
+        if not args.legacy_axioms:
+            from metamath_definitions import run
+            return run(database, hashlib.sha256(data).hexdigest(), args)
         excluded = set(args.exclude.read_text().splitlines()) if args.exclude else set()
         source_hash = hashlib.sha256(data).hexdigest()
         failed_checks = {}
@@ -1281,4 +1348,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    # Share classes and exception types with the definition synthesis module.
+    sys.modules["translate_metamath"] = sys.modules[__name__]
     sys.exit(main())

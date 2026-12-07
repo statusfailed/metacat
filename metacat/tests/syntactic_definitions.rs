@@ -331,7 +331,7 @@ fn multiple_hidden_inputs_lift_mixed_permissions_without_merging_rows() {
 
 #[test]
 fn malformed_top_level_definitions_retain_the_original_error_expression() {
-    let original: Hexpr = "(!definition proof (d : 1 -> 2) d _)".parse().unwrap();
+    let original: Hexpr = "(!definition proof (d : 1 => 1) d _)".parse().unwrap();
     let Err(metacat::theory::ast::ParseRawError::InvalidTheoryDeclaration(actual)) =
         RawTheorySet::from_text(&original.to_string())
     else {
@@ -447,6 +447,116 @@ fn judgment_must_have_the_right_shape_and_use_existing_syntax() {
 }
 
 const FORMATION_EXAMPLE: &str = include_str!("../../examples/syntactic-definitions-formation.hex");
+const SORTED_EXAMPLE: &str = include_str!("../../examples/syntactic-definitions-sorted.hex");
+
+#[test]
+fn definition_profiles_use_the_syntax_theorys_sort_category() {
+    let allowed = formation_pairs();
+    let raw = RawTheorySet::from_text(SORTED_EXAMPLE).unwrap();
+    let rendered = raw.to_hexpr_text();
+    assert_eq!(
+        RawTheorySet::from_text(&rendered).unwrap().to_hexpr_text(),
+        rendered
+    );
+    let theories = TheorySet::from_raw_with_definitions(raw, Some(&allowed)).unwrap();
+    let syntax = &theories.theories[&TheoryId("syntax".parse().unwrap())];
+    for (name, source, target, arity) in [
+        ("and", "{formula formula}", "formula", 2),
+        ("nonempty", "collection", "formula", 1),
+        ("singleton", "collection", "collection", 1),
+    ] {
+        let symbol = declaration(syntax, name);
+        assert_eq!(
+            symbol.raw.type_maps,
+            (source.parse().unwrap(), target.parse().unwrap())
+        );
+        assert_eq!(symbol.type_maps.0.targets.len(), arity);
+        assert_eq!(symbol.type_maps.1.targets.len(), 1);
+    }
+    for name in [
+        "wa",
+        "wnonempty",
+        "csingleton",
+        "dfand",
+        "dfnonempty",
+        "dfsingleton",
+    ] {
+        check_named_with(proof(&theories), name, &allowed).unwrap();
+    }
+    // Generalizing profiles must preserve the hidden-variable DV conditions.
+    let invalid = SORTED_EXAMPLE.replace("(def wnonempty (dv (del sel))", "(def wnonempty");
+    let theories = TheorySet::from_text_with_definitions(&invalid, Some(&allowed)).unwrap();
+    assert!(matches!(
+        check_named_with(proof(&theories), "wnonempty", &allowed),
+        Err(DvError::BoundaryBareness { .. })
+    ));
+}
+
+#[test]
+fn definition_profiles_can_have_sort_parameters_and_deeper_bases() {
+    let text = r#"
+      (theory kinds nat { (arr type : 0 -> 1) })
+      (theory sorts kinds {
+        (arr formula : {} -> type)
+        (arr list : type -> type)
+      })
+      (theory syntax sorts {
+        (arr pick : ([T . T T] {_ list}) -> ([T] list))
+        (arr equal : ([T . T T] {list list}) -> ([T .] formula))
+      })
+      (theory proof syntax {
+        (arr refl : [a .] -> ([a . a a] equal))
+      })
+      (!definition proof (d : ([T . T T] {_ list}) -> ([T] list))
+        ([x xs] d) ([x xs] pick))
+      (def proof example : [x xs .]
+        -> ([x xs . x xs x xs] {d pick} equal) = (refl df-d))
+    "#;
+    let raw = RawTheorySet::from_text(text).unwrap();
+    let rendered = raw.to_hexpr_text();
+    let allowed = authorize("equal", None);
+    let theories = TheorySet::from_text_with_definitions(&rendered, Some(&allowed)).unwrap();
+    let syntax = &theories.theories[&TheoryId("syntax".parse().unwrap())];
+    let symbol = declaration(syntax, "d");
+    assert_eq!(
+        symbol.raw.type_maps,
+        declaration(syntax, "pick").raw.type_maps
+    );
+    assert_eq!(symbol.type_maps.0.sources.len(), 1); // sort parameter T
+    assert_eq!(symbol.type_maps.0.targets.len(), 2); // the two syntax inputs
+    assert_eq!(symbol.type_maps.1.sources.len(), 1);
+    assert_eq!(symbol.type_maps.1.targets.len(), 1);
+    check_named_with(proof(&theories), "example", &allowed).unwrap();
+}
+
+#[test]
+fn symbol_port_counts_come_from_interpretation_not_literal_numerals() {
+    let theories = load("(!definition proof (d : {1 1} -> {1}) d implies)").unwrap();
+    let syntax = &theories.theories[&TheoryId("syntax".parse().unwrap())];
+    let symbol = declaration(syntax, "d");
+    assert_eq!(symbol.type_maps.0.targets.len(), 2);
+    assert_eq!(symbol.type_maps.1.targets.len(), 1);
+    // Multiple outputs remain unsupported, including a single sort operation
+    // whose output is a tensor. Type maps still need a common domain.
+    let base = r#"
+      (theory sorts nat { (arr A : 0 -> 1) (arr pair : 0 -> 2) })
+      (theory syntax sorts { (arr equal : {A A} -> A) })
+      (theory proof syntax {})
+    "#;
+    for (profile, message) in [
+        ("A -> pair", "exactly one output"),
+        ("A -> {}", "exactly one output"),
+        ("A -> {A A}", "exactly one output"),
+        ("A -> missing", "No such operation missing"),
+        ("_ -> A", "same domain"),
+    ] {
+        let text = format!("{base} (!definition proof (d : {profile}) d _)");
+        let error = TheorySet::from_text_with_definitions(&text, Some(&authorize("equal", None)))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(message), "{profile}: {error}");
+    }
+}
 
 fn formation_pairs() -> [DefinitionAuthorization; 2] {
     [

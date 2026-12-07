@@ -31,7 +31,8 @@ pub struct RawTheory {
 #[derive(Clone, Debug)]
 pub struct RawSyntacticDefinition {
     pub name: Operation,
-    pub arity: usize,
+    /// The symbol's type maps in its syntax theory's base, just as for `arr`.
+    pub type_maps: (Hexpr, Hexpr),
     pub annotations: Vec<RawAnnotation>,
     pub application: Hexpr,
     pub body: Hexpr,
@@ -457,7 +458,7 @@ impl RawSyntacticDefinition {
         matches!(hexpr, Hexpr::Composition(parts) if parts.first().is_some_and(|p| is_operation(p, "!definition")))
     }
 
-    fn parts(hexpr: &Hexpr) -> Option<(&Operation, usize)> {
+    fn parts(hexpr: &Hexpr) -> Option<(&Operation, &Hexpr, &Hexpr)> {
         let Hexpr::Composition(parts) = hexpr else {
             return None;
         };
@@ -470,31 +471,24 @@ impl RawSyntacticDefinition {
         {
             return None;
         }
-        let [
-            Hexpr::Operation(name),
-            colon,
-            Hexpr::Operation(arity),
-            arrow,
-            coarity,
-        ] = &symbol[..]
-        else {
+        let [Hexpr::Operation(name), colon, source, arrow, target] = &symbol[..] else {
             return None;
         };
         if !is_operation(kind, "!definition")
             || !is_operation(colon, ":")
             || !is_operation(arrow, "->")
-            || !is_operation(coarity, "1")
         {
             return None;
         }
-        Some((name, arity.as_str().parse().ok()?))
+        Some((name, source, target))
     }
 
     fn from_hexpr(hexpr: Hexpr) -> Result<Self, Hexpr> {
-        let Some((name, arity)) = Self::parts(&hexpr) else {
+        let Some((name, source, target)) = Self::parts(&hexpr) else {
             return Err(hexpr);
         };
         let name = name.clone();
+        let type_maps = (source.clone(), target.clone());
         let Hexpr::Composition(mut parts) = hexpr else {
             unreachable!()
         };
@@ -506,7 +500,7 @@ impl RawSyntacticDefinition {
             .collect();
         Ok(Self {
             name,
-            arity,
+            type_maps,
             annotations,
             application,
             body,
@@ -516,9 +510,10 @@ impl RawSyntacticDefinition {
     fn to_hexpr_text(&self, theory: Option<&Operation>) -> String {
         let prefix = theory.map(|t| format!("{t} ")).unwrap_or_default();
         format!(
-            "(!definition {prefix}({} : {} -> 1){} {} {})",
+            "(!definition {prefix}({} : {} -> {}){} {} {})",
             self.name,
-            self.arity,
+            self.type_maps.0,
+            self.type_maps.1,
             annotations_to_hexpr_text(&self.annotations),
             self.application,
             self.body

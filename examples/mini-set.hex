@@ -21,10 +21,9 @@
 # DV annotations order syntax metavariables as B + C. An ar edge permits
 # occurrence of a bare variable (B) in an ordinary metavariable (C). Derived
 # interfaces use the full translator's proof-based bareness inference; redundant
-# source $d conditions need not become annotations. sp needs no DV annotation.
+# source $d conditions need not become annotations. Auxiliary typing witnesses
+# are explicit inputs with the bareness and DV conditions required by the proof.
 # ax7v/ax7v1/ax7v2 are inlined to ax-7, preserving the original fragment's scope.
-# fresh introduces a local set-variable hypothesis, not a provability axiom;
-# its uses in equid and 19.8a discharge the original dummy-variable conditions.
 
 (theory set.syntax nat {
   (arr wff : 1 -> 1)
@@ -64,9 +63,6 @@
   (arr mm-discard-setvar : setvar -> [x.])
   (arr mm-copy-class : class -> ([x.x x] {class class}))
   (arr mm-discard-class : class -> [x.])
-
-  # A local set-variable declaration, used for Metamath's dummy variables.
-  (arr fresh (dv del) : [x.] -> ([x] setvar))
 
   # wn: wff -. ph
   (arr wn
@@ -2465,35 +2461,35 @@
     -> ([x y z.] (({({([.x] cv) ([.y] cv)} =) ({({([.x] cv) ([.z] cv)} =) ({([.y] cv) ([.z] cv)} =)} =>)} =>) |-)))
 
   # equid: |- x = x
-  (def equid
-    : ([x.] {([.x] setvar)})
-    -> ([x.] (({([.x] cv) ([.x] cv)} =) |-))
-    = {[h0.]
+  # $d @aux0 x
+  (def equid (dv (del sel))
+    : ([mmv-4061757830 x.] {([.x] setvar) ([.mmv-4061757830] setvar)})
+    -> ([mmv-4061757830 x.] (({([.x] cv) ([.x] cv)} =) |-))
+    = {[h0 h1.]
     ([.h0] mm-copy-setvar [h0-split-0-3 h0-split-3-6.])
     ([.h0-split-3-6] mm-copy-setvar [h0-use-3 h0-split-4-6.])
     ([.h0-split-4-6] mm-copy-setvar [h0-use-4 h0-use-5.])
     ([.h0-split-0-3] mm-copy-setvar [h0-use-0 h0-split-1-3.])
     ([.h0-split-1-3] mm-copy-setvar [h0-use-1 h0-use-2.])
-    ([.] fresh [dummy-0.])
-    ([.dummy-0] mm-copy-setvar [dummy-0-split-0-2 dummy-0-split-2-4.])
-    ([.dummy-0-split-2-4] mm-copy-setvar [dummy-0-use-2 dummy-0-use-3.])
-    ([.dummy-0-split-0-2] mm-copy-setvar [dummy-0-use-0 dummy-0-use-1.])
-    ([.dummy-0-use-0 h0-use-0] weq [p1.])
+    ([.h1] mm-copy-setvar [h1-split-0-2 h1-split-2-4.])
+    ([.h1-split-2-4] mm-copy-setvar [h1-use-2 h1-use-3.])
+    ([.h1-split-0-2] mm-copy-setvar [h1-use-0 h1-use-1.])
+    ([.h1-use-0 h0-use-0] weq [p0.])
+    ([.p0] mm-copy-wff [p0-use-0 p0-use-1.])
+    ([.h0-use-1 h0-use-2] weq [p1.])
     ([.p1] mm-copy-wff [p1-use-0 p1-use-1.])
-    ([.h0-use-1 h0-use-2] weq [p2.])
-    ([.p2] mm-copy-wff [p2-use-0 p2-use-1.])
-    ([.dummy-0-use-1 h0-use-3 h0-use-4] ax-7 [p3.])
-    ([.p1-use-0 p2-use-0 p3] pm2.43i [p4.])
-    ([.dummy-0-use-2 h0-use-5] ax6ev [p5.])
-    ([.p1-use-1 p2-use-1 dummy-0-use-3 p4 p5] exlimiiv [p6.])
-    [.p6]})
+    ([.h1-use-1 h0-use-3 h0-use-4] ax-7 [p2.])
+    ([.p0-use-0 p1-use-0 p2] pm2.43i [p3.])
+    ([.h1-use-2 h0-use-5] ax6ev [p4.])
+    ([.p0-use-1 p1-use-1 h1-use-3 p3 p4] exlimiiv [p5.])
+    [.p5]})
 
   # equcomiv: |- ( x = y -> y = x )
-  # $d x y
-  (def equcomiv
-    : ([x y.] {([.x] setvar) ([.y] setvar)})
-    -> ([x y.] (({({([.x] cv) ([.y] cv)} =) ({([.y] cv) ([.x] cv)} =)} =>) |-))
-    = {[h0 h1.]
+  # $d @aux0 x, x y
+  (def equcomiv (dv ({[r0c1.]} {([.] sel) ([.r0c1] _)}))
+    : ([mmv-4061757830 x y.] {([.x] setvar) ([.y] setvar) ([.mmv-4061757830] setvar)})
+    -> ([mmv-4061757830 x y.] (({({([.x] cv) ([.y] cv)} =) ({([.y] cv) ([.x] cv)} =)} =>) |-))
+    = {[h0 h1 h2.]
     ([.h0] mm-copy-setvar [h0-split-0-3 h0-split-3-7.])
     ([.h0-split-3-7] mm-copy-setvar [h0-split-3-5 h0-split-5-7.])
     ([.h0-split-5-7] mm-copy-setvar [h0-use-5 h0-use-6.])
@@ -2505,17 +2501,17 @@
     ([.h0-use-0 h1-use-0] weq [p0.])
     ([.h0-use-1 h0-use-2] weq [p1.])
     ([.h1-use-1 h0-use-3] weq [p2.])
-    ([.h0-use-4] equid [p3.])
+    ([.h0-use-4 h2] equid [p3.])
     ([.h0-use-5 h1-use-2 h0-use-6] ax-7 [p4.])
     ([.p0 p1 p2 p3 p4] mpi [p5.])
     [.p5]})
 
   # ax6evr: |- E. x y = x
-  # $d x y
-  (def ax6evr
-    : ([x y.] {([.x] setvar) ([.y] setvar)})
-    -> ([x y.] (({[.x] ({([.y] cv) ([.x] cv)} =)} exists) |-))
-    = {[h0 h1.]
+  # $d @aux0 x, x y
+  (def ax6evr (dv ({[r0c1.]} {([.] sel) ([.r0c1] _)}))
+    : ([mmv-4061757830 x y.] {([.x] setvar) ([.y] setvar) ([.mmv-4061757830] setvar)})
+    -> ([mmv-4061757830 x y.] (({[.x] ({([.y] cv) ([.x] cv)} =)} exists) |-))
+    = {[h0 h1 h2.]
     ([.h0] mm-copy-setvar [h0-split-0-2 h0-split-2-5.])
     ([.h0-split-2-5] mm-copy-setvar [h0-use-2 h0-split-3-5.])
     ([.h0-split-3-5] mm-copy-setvar [h0-use-3 h0-use-4.])
@@ -2526,7 +2522,7 @@
     ([.h0-use-0 h1-use-0] weq [p0.])
     ([.h1-use-1 h0-use-1] weq [p1.])
     ([.h0-use-2 h1-use-2] ax6ev [p2.])
-    ([.h0-use-3 h1-use-3] equcomiv [p3.])
+    ([.h0-use-3 h1-use-3 h2] equcomiv [p3.])
     ([.p0 p1 h0-use-4 p2 p3] eximii [p4.])
     [.p4]})
 
@@ -2586,10 +2582,11 @@
     [.p6]})
 
   # 19.8a: |- ( ph -> E. x ph )
-  (def 19.8a
-    : ([ph x.] {([.ph] wff) ([.x] setvar)})
-    -> ([ph x.] (({[.ph] ([.x ph] exists)} =>) |-))
-    = {[h0 h1.]
+  # $d @aux0 ph, @aux0 x
+  (def 19.8a (dv ({del ((dup {_ _}) [r1c0 r1c1.])} {([.r1c0] _) ([.r1c1] _)}))
+    : ([mmv-4061757830 mmv-4061757831 ph x.] {([.ph] wff) ([.x] setvar) ([.mmv-4061757830] setvar) ([.mmv-4061757831] setvar)})
+    -> ([mmv-4061757830 mmv-4061757831 ph x.] (({[.ph] ([.x ph] exists)} =>) |-))
+    = {[h0 h1 h2 h3.]
     ([.h0] mm-copy-wff [h0-split-0-3 h0-split-3-6.])
     ([.h0-split-3-6] mm-copy-wff [h0-use-3 h0-split-4-6.])
     ([.h0-split-4-6] mm-copy-wff [h0-use-4 h0-use-5.])
@@ -2600,31 +2597,31 @@
     ([.h1-split-4-6] mm-copy-setvar [h1-use-4 h1-use-5.])
     ([.h1-split-0-3] mm-copy-setvar [h1-use-0 h1-split-1-3.])
     ([.h1-split-1-3] mm-copy-setvar [h1-use-1 h1-use-2.])
-    ([.] fresh [dummy-0.])
-    ([.dummy-0] mm-copy-setvar [dummy-0-split-0-2 dummy-0-split-2-5.])
-    ([.dummy-0-split-2-5] mm-copy-setvar [dummy-0-use-2 dummy-0-split-3-5.])
-    ([.dummy-0-split-3-5] mm-copy-setvar [dummy-0-use-3 dummy-0-use-4.])
-    ([.dummy-0-split-0-2] mm-copy-setvar [dummy-0-use-0 dummy-0-use-1.])
-    ([.h1-use-0 dummy-0-use-0] weq [p1.])
-    ([.p1] mm-copy-wff [p1-use-0 p1-split-1-3.])
-    ([.p1-split-1-3] mm-copy-wff [p1-use-1 p1-use-2.])
-    ([.h0-use-0 h1-use-1] wex [p2.])
-    ([.p2] mm-copy-wff [p2-use-0 p2-use-1.])
-    ([.h0-use-1 p2-use-0] wi [p3.])
-    ([.p1-use-0 h0-use-2] wi [p4.])
-    ([.p4 h1-use-2] wal [p5.])
-    ([.h0-use-3 h1-use-3 dummy-0-use-1] ax12v [p6.])
-    ([.h0-use-4 h1-use-4 dummy-0-use-2] alequexv [p7.])
-    ([.p1-use-1 h0-use-5 p5 p2-use-1 p6 p7] syl6 [p8.])
-    ([.dummy-0-use-3 h1-use-5] ax6evr [p9.])
-    ([.p1-use-2 p3 dummy-0-use-4 p8 p9] exlimiiv [p10.])
-    [.p10]})
+    ([.h2] mm-copy-setvar [h2-split-0-2 h2-split-2-5.])
+    ([.h2-split-2-5] mm-copy-setvar [h2-use-2 h2-split-3-5.])
+    ([.h2-split-3-5] mm-copy-setvar [h2-use-3 h2-use-4.])
+    ([.h2-split-0-2] mm-copy-setvar [h2-use-0 h2-use-1.])
+    ([.h1-use-0 h2-use-0] weq [p0.])
+    ([.p0] mm-copy-wff [p0-use-0 p0-split-1-3.])
+    ([.p0-split-1-3] mm-copy-wff [p0-use-1 p0-use-2.])
+    ([.h0-use-0 h1-use-1] wex [p1.])
+    ([.p1] mm-copy-wff [p1-use-0 p1-use-1.])
+    ([.h0-use-1 p1-use-0] wi [p2.])
+    ([.p0-use-0 h0-use-2] wi [p3.])
+    ([.p3 h1-use-2] wal [p4.])
+    ([.h0-use-3 h1-use-3 h2-use-1] ax12v [p5.])
+    ([.h0-use-4 h1-use-4 h2-use-2] alequexv [p6.])
+    ([.p0-use-1 h0-use-5 p4 p1-use-1 p5 p6] syl6 [p7.])
+    ([.h2-use-3 h1-use-5 h3] ax6evr [p8.])
+    ([.p0-use-2 p2 h2-use-4 p7 p8] exlimiiv [p9.])
+    [.p9]})
 
   # sp: |- ( A. x ph -> ph )
-  (def sp
-    : ([ph x.] {([.ph] wff) ([.x] setvar)})
-    -> ([ph x.] (({([.x ph] forall) [.ph]} =>) |-))
-    = {[h0 h1.]
+  # $d @aux0 ph, @aux0 x
+  (def sp (dv ({del ((dup {_ _}) [r1c0 r1c1.])} {([.r1c0] _) ([.r1c1] _)}))
+    : ([mmv-4061757830 mmv-4061757831 ph x.] {([.ph] wff) ([.x] setvar) ([.mmv-4061757830] setvar) ([.mmv-4061757831] setvar)})
+    -> ([mmv-4061757830 mmv-4061757831 ph x.] (({([.x ph] forall) [.ph]} =>) |-))
+    = {[h0 h1 h2 h3.]
     ([.h0] mm-copy-wff [h0-split-0-2 h0-split-2-5.])
     ([.h0-split-2-5] mm-copy-wff [h0-use-2 h0-split-3-5.])
     ([.h0-split-3-5] mm-copy-wff [h0-use-3 h0-use-4.])
@@ -2639,7 +2636,7 @@
     ([.p2] mm-copy-wff [p2-use-0 p2-use-1.])
     ([.p2-use-0] wn [p3.])
     ([.h0-use-2 h1-use-2] alex [p4.])
-    ([.p1-use-1 h1-use-3] 19.8a [p5.])
+    ([.p1-use-1 h1-use-3 h2 h3] 19.8a [p5.])
     ([.h0-use-3 p2-use-1 p5] con1i [p6.])
     ([.p0 p3 h0-use-4 p4 p6] sylbi [p7.])
     [.p7]})

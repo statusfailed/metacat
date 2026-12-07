@@ -90,18 +90,10 @@ pub(super) fn declare_symbols(
         let syntax = raw.theories[theory].syntax_category.clone();
         for declaration in declarations {
             authorization(declaration, allowed.unwrap_or_default())?;
-            let base = raw.theories.get_mut(&syntax).ok_or_else(|| {
-                error(
-                    &declaration.name,
-                    "requires a declared syntax theory over nat",
-                )
-            })?;
-            if base.syntax_category.as_str() != "nat" {
-                return Err(error(
-                    &declaration.name,
-                    "numeric symbol profiles require a syntax theory over nat",
-                ));
-            }
+            let base = raw
+                .theories
+                .get_mut(&syntax)
+                .ok_or_else(|| error(&declaration.name, "requires a declared syntax theory"))?;
             if base.arrows.contains_key(&declaration.name) {
                 return Err(error(
                     &declaration.name,
@@ -113,7 +105,7 @@ pub(super) fn declare_symbols(
                 RawTheoryArrow {
                     name: declaration.name.clone(),
                     annotations: Vec::new(),
-                    type_maps: (op(&declaration.arity.to_string()), op("1")),
+                    type_maps: declaration.type_maps.clone(),
                     definition: None,
                 },
             );
@@ -132,6 +124,15 @@ pub(super) fn elaborate_rules(
     let mut used = Vec::new();
     for definition in definitions {
         let name = &definition.name;
+        // Profiles are maps in the syntax theory's base, which need not be nat.
+        // The resolved target boundaries determine the symbol's port counts.
+        let symbol = syntax
+            .get_arrow(name)
+            .expect("registered definition symbol");
+        if symbol.type_maps.1.targets.len() != 1 {
+            return Err(error(name, "declared symbol must have exactly one output"));
+        }
+        let arity = symbol.type_maps.0.targets.len();
         let selected = authorization(definition, allowed)?;
         let j = interpret(syntax, &selected.judgment, name)?;
         if j.sources.len() != 2 || j.targets.len() != 1 {
@@ -151,7 +152,7 @@ pub(super) fn elaborate_rules(
             })
             .transpose()?;
         let application = interpret(syntax, &definition.application, name)?;
-        let public = projection(&application, definition)?;
+        let public = projection(&application, definition, arity)?;
         let body = interpret(syntax, &definition.body, name)?;
         let n = application.sources.len();
         if body.sources.len() != n || body.targets.len() != 1 {
@@ -337,6 +338,7 @@ fn interpret(
 fn projection(
     application: &Term,
     definition: &RawSyntacticDefinition,
+    arity: usize,
 ) -> Result<Vec<usize>, SyntacticDefinitionError> {
     let invalid = || {
         error(
@@ -351,7 +353,7 @@ fn projection(
         return Err(invalid());
     }
     let edge = &application.hypergraph.adjacency[0];
-    if edge.sources.len() != definition.arity
+    if edge.sources.len() != arity
         || edge.targets != application.targets
         || application.sources.contains(&application.targets[0])
     {

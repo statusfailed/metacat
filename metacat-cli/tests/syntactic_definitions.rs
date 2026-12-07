@@ -80,46 +80,54 @@ fn cli_checks_generated_freshness_conditions() {
 
 #[test]
 fn checks_formula_and_class_definitions_with_their_formation_wrappers() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../examples/syntactic-definitions-formation.hex");
-    let args = [
-        "--allow-defs",
-        "(iff |-)",
-        "wff",
-        "--allow-defs",
-        "(= |-)",
-        "class",
-    ];
-    let result = Command::new(env!("CARGO_BIN_EXE_metacat"))
-        .arg("check")
-        .args(args)
-        .arg(&path)
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    let output = String::from_utf8_lossy(&result.stdout);
-    for name in ["wa", "wnonempty", "csingleton"] {
-        assert!(output.contains(&format!("proof {name} :")), "{output}");
-    }
-    let invalid = Command::new(env!("CARGO_BIN_EXE_metacat"))
-        .args([
-            "check",
+    for example in [
+        "syntactic-definitions-formation.hex",
+        "syntactic-definitions-sorted.hex",
+    ] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../examples")
+            .join(example);
+        let args = [
             "--allow-defs",
             "(iff |-)",
-            "iff",
+            "wff",
             "--allow-defs",
             "(= |-)",
             "class",
-        ])
-        .arg(&path)
-        .output()
-        .unwrap();
-    assert!(!invalid.status.success());
-    assert!(String::from_utf8_lossy(&invalid.stderr).contains("formation must have shape 1 -> 1"));
+        ];
+        let result = Command::new(env!("CARGO_BIN_EXE_metacat"))
+            .arg("check")
+            .args(args)
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let output = String::from_utf8_lossy(&result.stdout);
+        for name in ["wa", "wnonempty", "csingleton"] {
+            assert!(output.contains(&format!("proof {name} :")), "{output}");
+        }
+        let invalid = Command::new(env!("CARGO_BIN_EXE_metacat"))
+            .args([
+                "check",
+                "--allow-defs",
+                "(iff |-)",
+                "iff",
+                "--allow-defs",
+                "(= |-)",
+                "class",
+            ])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(!invalid.status.success());
+        assert!(
+            String::from_utf8_lossy(&invalid.stderr).contains("formation must have shape 1 -> 1")
+        );
+    }
 }
 
 #[test]
